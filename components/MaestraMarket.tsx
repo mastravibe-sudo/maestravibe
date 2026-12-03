@@ -12,8 +12,18 @@ type ProductPage = { items?: Product[]; next_cursor?: string | null; base?: stri
 type ProductSort = "newest" | "price-low" | "price-high";
 type PriceRange = "all" | "under-1000" | "1000-5000" | "5000-plus";
 const BRAND = "bg-linear-to-r from-violet-600 via-fuchsia-500 to-blue-500";
-const money = (n: number, c: string) => `${c === "USD" ? "$" : c + " "}${n.toFixed(2)}`;
-const detailMoney = (n: number) => `PKR ${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const money = (n: number, c: string) => new Intl.NumberFormat("en-PK", {
+  style: "currency",
+  currency: c === "PKR" ? "PKR" : (c || "PKR"),
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+}).format(n);
+const detailMoney = (n: number) => new Intl.NumberFormat("en-PK", {
+  style: "currency",
+  currency: "PKR",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+}).format(n);
 const productImages = (product: Product) => {
   const images = product.images?.filter((image) => typeof image === "string" && image.length > 0) ?? [];
   return images.length ? images : product.image_url ? [product.image_url] : [];
@@ -140,6 +150,21 @@ export default function MaestraMarket() {
     await loadItems(me);
   };
   const remove = async (i: Item) => { if (!me) return; await supabase.from("market_items").delete().eq("user_id", me).eq("product_id", i.product_id).eq("kind", i.kind); await loadItems(me); };
+  const reportListing = async (product: Product) => {
+    if (!me) {
+      setError("Log in to report a listing.");
+      return;
+    }
+    const reason = window.prompt("Why are you reporting this listing?", "Scam or misleading listing");
+    if (!reason) return;
+    const { error: reportError } = await supabase.from("market_listing_reports").insert({
+      listing_id: product.id,
+      reporter_id: me,
+      reason: reason.slice(0, 300),
+    });
+    if (reportError) setError(reportError.message);
+    else setError("Listing reported. Thank you.");
+  };
 
   const cart = items.filter((i) => i.kind === "cart");
   const saved = items.filter((i) => i.kind === "saved");
@@ -246,7 +271,7 @@ export default function MaestraMarket() {
         <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/75 backdrop-blur-sm sm:items-center sm:p-4" onClick={closeDetails}>
           <section role="dialog" aria-modal="true" aria-label={`${selectedProduct.title} details`} onClick={(event) => event.stopPropagation()} onTouchStart={(event) => { touchStart.current = { x: event.touches[0].clientX, y: event.touches[0].clientY }; }} onTouchEnd={handleGalleryTouchEnd} className="relative max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-[28px] border border-white/10 bg-[#100c24] pb-[max(1rem,env(safe-area-inset-bottom))] text-white shadow-2xl sm:rounded-[28px]">
             <div className="sticky top-0 z-10 flex items-center justify-between bg-[#100c24]/95 px-4 py-3 backdrop-blur">
-              <h2 className="line-clamp-1 pr-3 text-base font-semibold">{selectedProduct.title}</h2>
+              <h2 className="line-clamp-2 pr-3 text-base font-semibold">{selectedProduct.title}</h2>
               <button type="button" onClick={closeDetails} aria-label="Close product details" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/5 text-zinc-200"><X className="h-5 w-5" /></button>
             </div>
             <div className="relative aspect-square max-h-[52dvh] w-full touch-pan-y overflow-hidden bg-[#1d1840]" onTouchStart={(event) => { touchStart.current = { x: event.touches[0].clientX, y: event.touches[0].clientY }; }}>
@@ -274,6 +299,7 @@ export default function MaestraMarket() {
                   {has(selectedProduct.id, "saved") ? "Saved" : "Add to saved"}
                 </button>
               </div>
+              <button type="button" onClick={() => void reportListing(selectedProduct)} className="min-h-11 w-full rounded-xl border border-amber-300/20 px-4 text-sm font-semibold text-amber-200 hover:bg-amber-400/10">Report listing or seller</button>
               <p className="text-center text-xs text-zinc-500">Swipe down to close</p>
             </div>
           </section>

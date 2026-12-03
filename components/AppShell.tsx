@@ -4,7 +4,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { usePathname } from "next/navigation";
-import { Bell, Compass, House, Menu, MessageCircle, Plus, Search, ShoppingBag, User, type LucideIcon } from "lucide-react";
+import { Bell, CircleHelp, Compass, Download, House, Menu, MessageCircle, Plus, Search, Settings, Share2, ShoppingBag, User, type LucideIcon } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { useUnreadCounts } from "@/lib/useUnreadCounts";
 import { CurrentUserContext, type CurrentUserProfile } from "@/components/CurrentUserContext";
@@ -12,6 +12,8 @@ import PermissionOnboarding from "@/components/PermissionOnboarding";
 import { subscribeWithRecovery } from "@/lib/supabase/realtime";
 import AccountDrawer from "@/components/AccountDrawer";
 import PostComposer from "@/components/PostComposer";
+import { OfflineBanner } from "@/components/SharedStates";
+import { SITE_URL } from "@/lib/site";
 
 // Apni public folder wali logo image ka naam yahan likho, jaise "/logo.png"
 type NavItem = { href: string; label: string; Icon: LucideIcon };
@@ -180,6 +182,21 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     [profile?.username]
   );
 
+  const shareApp = async () => {
+    const data = { title: "Maestra Vibe", text: "Join me on Maestra Vibe.", url: SITE_URL };
+    try {
+      if (navigator.share) {
+        await navigator.share(data);
+        return;
+      }
+      await navigator.clipboard.writeText(SITE_URL);
+    } catch (shareError) {
+      if (!(shareError instanceof DOMException && shareError.name === "AbortError")) {
+        console.error("Could not share the app link.");
+      }
+    }
+  };
+
   return (
     <CurrentUserContext.Provider value={{ userId, profile, setProfile, ready, profileReady }}>
       {hideAppChrome ? children : <>
@@ -188,26 +205,39 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             <Link href="/" className="mb-7 text-xl font-extrabold tracking-tight text-white">
               Maestra<span className="text-violet-400">Vibe</span>
             </Link>
-            {nav.map(({ href, label, Icon }) => (
-              <Link key={label} href={href} prefetch className={`flex items-center gap-3 rounded-xl px-4 py-3 text-sm transition hover:bg-white/5 ${pathname === href ? "bg-white/[0.07] font-semibold text-white" : "text-slate-300"}`}>
-                <Icon className="h-5 w-5" />{label}
-                {href === "/inbox" && visibleUnreadMessages > 0 ? <span className="ml-auto rounded-full bg-linear-to-r from-violet-500 to-pink-500 px-2 py-0.5 text-[10px] font-bold text-white">{formatCount(visibleUnreadMessages)}</span> : null}
-              </Link>
-            ))}
-            <Link href="/notifications" className={`flex items-center gap-3 rounded-xl px-4 py-3 text-sm transition hover:bg-white/5 ${pathname === "/notifications" ? "bg-white/[0.07] font-semibold text-white" : "text-slate-300"}`}>
-              <Bell className="h-5 w-5" />Notifications
-              {visibleNotificationCounts.total > 0 ? <span className="ml-auto rounded-full bg-linear-to-r from-violet-500 to-pink-500 px-2 py-0.5 text-[10px] font-bold text-white">{formatCount(visibleNotificationCounts.total)}</span> : null}
-            </Link>
-            <button type="button" onClick={() => setComposerOpen(true)} className="mt-2 flex min-h-12 items-center justify-center gap-2 rounded-xl bg-linear-to-r from-[#7c3aed] to-[#2563eb] font-semibold text-white"><Plus className="h-5 w-5" />Create</button>
-            <Link href="/market" className="mt-auto flex items-center gap-3 rounded-xl px-4 py-3 text-sm text-slate-300 hover:bg-white/5"><ShoppingBag className="h-5 w-5" />Maestra Market</Link>
+            <nav className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto" aria-label="Primary navigation">
+              <SidebarGroup title="Main">
+                <SidebarLink href="/" pathname={pathname} icon={<House />} label="Home" />
+                <SidebarLink href="/discover" pathname={pathname} icon={<Compass />} label="Discover" />
+                <SidebarLink href="/market" pathname={pathname} icon={<ShoppingBag />} label="Maestra Market" />
+              </SidebarGroup>
+              <SidebarGroup title="Connections">
+                <SidebarLink href="/inbox" pathname={pathname} icon={<MessageCircle />} label="Inbox" badge={visibleUnreadMessages} />
+                <SidebarLink href="/notifications" pathname={pathname} icon={<Bell />} label="Notifications" badge={visibleNotificationCounts.total} />
+              </SidebarGroup>
+              <SidebarGroup title="Creator">
+                <SidebarLink href={profile?.username ? `/${profile.username}` : "/login"} pathname={pathname} icon={<User />} label="Profile" />
+                <button type="button" onClick={() => setComposerOpen(true)} className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-sm text-[#d7d2ef] hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300"><Plus className="h-5 w-5 text-violet-300" />Studio / Upload</button>
+              </SidebarGroup>
+              <SidebarGroup title="Help">
+                <SidebarLink href="/friends" pathname={pathname} icon={<CircleHelp />} label="Help / Training" />
+                <SidebarLink href="/get-app" pathname={pathname} icon={<Download />} label="Install App" />
+              </SidebarGroup>
+              <SidebarGroup title="App">
+                <button type="button" onClick={() => void shareApp()} className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-sm text-[#d7d2ef] hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300"><Share2 className="h-5 w-5 text-violet-300" />Share App</button>
+              </SidebarGroup>
+              <SidebarGroup title="Settings">
+                <SidebarLink href="/settings" pathname={pathname} icon={<Settings />} label="Settings" />
+              </SidebarGroup>
+            </nav>
           </aside>
           <div className="min-w-0 flex-1">
             <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-white/[0.06] bg-[#07061a]/90 px-3 backdrop-blur sm:px-5">
-              <button type="button" onClick={() => setDrawerOpen(true)} aria-label="Open menu" className="flex h-10 w-10 items-center justify-center rounded-full text-slate-200 hover:bg-white/10 md:hidden"><Menu className="h-5 w-5" /></button>
+              <button type="button" onClick={() => setDrawerOpen(true)} aria-label="Open menu" className="flex h-11 w-11 items-center justify-center rounded-full text-slate-200 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 md:hidden"><Menu className="h-5 w-5" /></button>
               <Link href="/" className="flex-1 text-lg font-extrabold tracking-tight text-white">Maestra<span className="text-violet-400">Vibe</span></Link>
-              <Link href="/search" aria-label="Search" className="flex h-10 w-10 items-center justify-center rounded-full text-slate-200 hover:bg-white/10"><Search className="h-5 w-5" /></Link>
-              <Link href="/notifications" aria-label={`Notifications${visibleNotificationCounts.total ? `, ${visibleNotificationCounts.total} unread` : ""}`} className="relative flex h-10 w-10 items-center justify-center rounded-full text-slate-200 hover:bg-white/10"><Bell className="h-5 w-5" /><CountBadge count={visibleNotificationCounts.total} /></Link>
-              <button type="button" onClick={() => setDrawerOpen(true)} aria-label="Open account menu" className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-full border border-white/10 bg-[#110f2e] text-sm font-bold text-white">
+              <Link href="/search" aria-label="Search" className="flex h-11 w-11 items-center justify-center rounded-full text-slate-200 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300"><Search className="h-5 w-5" /></Link>
+              <Link href="/notifications" aria-label={`Notifications${visibleNotificationCounts.total ? `, ${visibleNotificationCounts.total} unread` : ""}`} className="relative flex h-11 w-11 items-center justify-center rounded-full text-slate-200 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300"><Bell className="h-5 w-5" /><CountBadge count={visibleNotificationCounts.total} /></Link>
+              <button type="button" onClick={() => setDrawerOpen(true)} aria-label="Open account menu" className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-full border border-white/10 bg-[#110f2e] text-sm font-bold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300">
                 {profile?.avatar_url ? <img src={profile.avatar_url} alt="" className="h-full w-full object-cover" /> : (profile?.name || profile?.username || "M").slice(0, 1).toUpperCase()}
               </button>
             </header>
@@ -231,7 +261,39 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <button type="button" aria-label="Dismiss notification" onClick={() => setActivityToast(null)} className="ml-1 rounded-full p-1 text-white/80 hover:bg-white/15">×</button>
         </div>
       ) : null}
+      <OfflineBanner />
       {pathname !== "/login" && <PermissionOnboarding userId={userId} ready={ready} />}
     </CurrentUserContext.Provider>
+  );
+}
+
+function SidebarGroup({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section>
+      <h2 className="mb-1 px-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-white/40">{title}</h2>
+      <div className="space-y-1">{children}</div>
+    </section>
+  );
+}
+
+function SidebarLink({
+  href,
+  pathname,
+  icon,
+  label,
+  badge = 0,
+}: {
+  href: string;
+  pathname: string;
+  icon: React.ReactNode;
+  label: string;
+  badge?: number;
+}) {
+  return (
+    <Link href={href} prefetch className={`flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm transition hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 ${pathname === href ? "bg-white/[0.08] font-semibold text-white" : "text-[#c9c4e8]"}`}>
+      <span className="[&>svg]:h-5 [&>svg]:w-5 text-violet-300">{icon}</span>
+      <span className="flex-1">{label}</span>
+      {badge > 0 ? <span className="rounded-full bg-linear-to-r from-violet-500 to-pink-500 px-2 py-0.5 text-[10px] font-bold text-white">{badge > 99 ? "99+" : badge}</span> : null}
+    </Link>
   );
 }

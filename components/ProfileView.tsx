@@ -3,13 +3,15 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, ArrowRight, MessageCircle, MoreVertical, Settings, LogOut } from "lucide-react";
+import { ArrowLeft, ArrowRight, MessageCircle, MoreVertical, Settings, LogOut, Share2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { SITE_URL } from "@/lib/site";
 import type { ProfileRecord } from "@/lib/profile-schema";
 import { requestActivityPush } from "@/lib/notifications/client";
 import ProfileRender from "@/components/ProfileRender";
 import ProfilePostGrid from "@/components/ProfilePostGrid";
 import ProfileMediaEditor from "@/components/profile/ProfileMediaEditor";
+import { emitFollowChange, FOLLOW_CHANGE_EVENT, type FollowChange } from "@/lib/followStore";
 
 export default function ProfileView({
   profile,
@@ -28,6 +30,8 @@ export default function ProfileView({
   const [isFollowing, setIsFollowing] = useState(initialFollowing);
   const [followerCount, setFollowerCount] = useState(stats.followers);
   const [followError, setFollowError] = useState<string | null>(null);
+  const [shareFeedback, setShareFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const [followPending, setFollowPending] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [mediaTarget, setMediaTarget] = useState<"avatar" | "banner" | null>(null);
   const [mediaFile, setMediaFile] = useState<File | null>(null);
@@ -50,24 +54,64 @@ export default function ProfileView({
     });
   }, [access.canView, access.isOwner, access.viewerId, profile.id]);
 
-  const handleFollowToggle = async () => {
-    if (!access.viewerId || access.isOwner) return;
-    setFollowError(null);
-    const supabase = createClient();
-    if (isFollowing) {
-      const { error } = await supabase.from("follows").delete().eq("follower_id", access.viewerId).eq("followed_id", profile.id);
-      if (error) return setFollowError(error.message);
-      setIsFollowing(false);
-      setFollowerCount((count) => Math.max(count - 1, 0));
-      return;
-    }
+  useEffect(() => {
+    const onFollowChange = (event: Event) => {
+      const change = (event as CustomEvent<FollowChange>).detail;
+      if (change.followerId === access.viewerId) return;
+      if (change.followedId !== profile.id) return;
+      setIsFollowing(change.following);
+      setFollowerCount((count) => Math.max(0, count + (change.following ? 1 : -1)));
+    };
+    window.addEventListener(FOLLOW_CHANGE_EVENT, onFollowChange);
+    return () => window.removeEventListener(FOLLOW_CHANGE_EVENT, onFollowChange);
+  }, [access.viewerId, profile.id]);
 
-    const { error } = await supabase.from("follows").insert({ follower_id: access.viewerId, followed_id: profile.id });
-    if (error) return setFollowError(error.message);
-    setIsFollowing(true);
-    setFollowerCount((count) => count + 1);
-    const pushError = await requestActivityPush({ type: "follow", profileId: profile.id });
-    if (pushError) setFollowError(pushError);
+  const handleFollowToggle = async () => {
+    if (!access.viewerId || access.isOwner || followPending) return;
+    setFollowError(null);
+    setFollowPending(true);
+    const wasFollowing = isFollowing;
+    setIsFollowing(!wasFollowing);
+    setFollowerCount((count) => Math.max(0, count + (wasFollowing ? -1 : 1)));
+    emitFollowChange({ followerId: access.viewerId, followedId: profile.id, following: !wasFollowing });
+    const supabase = createClient();
+    if (wasFollowing) {
+      const { error } = await supabase.from("follows").delete().eq("follower_id", access.viewerId).eq("followed_id", profile.id);
+      if (error) {
+        setIsFollowing(true);
+        setFollowerCount((count) => count + 1);
+        emitFollowChange({ followerId: access.viewerId, followedId: profile.id, following: true });
+        setFollowError(error.message);
+      }
+    } else {
+      const { error } = await supabase.from("follows").insert({ follower_id: access.viewerId, followed_id: profile.id });
+      if (error) {
+        setIsFollowing(false);
+        setFollowerCount((count) => Math.max(0, count - 1));
+        emitFollowChange({ followerId: access.viewerId, followedId: profile.id, following: false });
+        setFollowError(error.message);
+      } else {
+        const pushError = await requestActivityPush({ type: "follow", profileId: profile.id });
+        if (pushError) setFollowError(pushError);
+      }
+    }
+    setFollowPending(false);
+  };
+
+  const shareProfile = async () => {
+    setShareFeedback(null);
+    const url = new URL(`/${encodeURIComponent(profile.username)}`, SITE_URL).toString();
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: `${profile.name || profile.username} on Maestra Vibe`, url });
+        return;
+      }
+      await navigator.clipboard.writeText(url);
+      setShareFeedback({ type: "success", message: "Profile link copied." });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      setShareFeedback({ type: "error", message: "Could not share the profile link." });
+    }
   };
 
   const selectMedia = (target: "avatar" | "banner", file?: File) => {
@@ -253,11 +297,23 @@ export default function ProfileView({
   }
 
   const editHref = `/${profile.username}?edit=1`;
+  const shareButton = (
+    <button
+      type="button"
+      aria-label="Share profile"
+      title="Share profile"
+      onClick={() => void shareProfile()}
+      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/20 bg-black/20 text-white hover:bg-black/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300"
+    >
+      <Share2 className="h-5 w-5" />
+    </button>
+  );
   const action = access.isOwner ? (
     <div className="flex items-center gap-2">
       <Link href={editHref} className="inline-flex min-h-11 items-center rounded-full px-5 text-sm font-semibold shadow-lg" style={{ color: theme.buttonText, background: theme.accent }}>
         Edit profile
       </Link>
+      {shareButton}
       <div className="relative">
         <button
           type="button"
@@ -298,8 +354,8 @@ export default function ProfileView({
   ) : (
     <div className="flex items-center gap-2">
       {access.viewerId ? (
-        <button onClick={() => void handleFollowToggle()} className="inline-flex min-h-11 items-center rounded-full border border-white/40 bg-white/10 px-5 text-sm font-semibold text-white backdrop-blur hover:bg-white/20">
-          {isFollowing ? "Following" : "Follow"}
+        <button disabled={followPending} onClick={() => void handleFollowToggle()} className="inline-flex min-h-11 items-center rounded-full border border-white/40 bg-white/10 px-5 text-sm font-semibold text-white backdrop-blur hover:bg-white/20 disabled:opacity-60">
+          {followPending ? "…" : isFollowing ? "Following" : "Follow"}
         </button>
       ) : (
         <Link href="/login" className="inline-flex min-h-11 items-center rounded-full border border-white/40 bg-white/10 px-5 text-sm font-semibold text-white backdrop-blur hover:bg-white/20">
@@ -313,6 +369,7 @@ export default function ProfileView({
       >
         <MessageCircle className="h-4 w-4" /> Message
       </button>
+      {shareButton}
     </div>
   );
 
@@ -330,6 +387,7 @@ export default function ProfileView({
         <section id="profile-page" aria-label="Profile" className="h-full w-full shrink-0 snap-start overflow-y-auto overscroll-y-contain bg-[#07061a]">
           <div className="w-full px-0 py-5 pb-36 sm:py-8 sm:pb-36 md:pb-20">
             {followError ? <p role="alert" className="mb-3 rounded-lg border border-red-400/20 bg-red-950/30 p-3 text-sm text-red-200">{followError}</p> : null}
+            {shareFeedback ? <p role={shareFeedback.type === "error" ? "alert" : "status"} className={`mb-3 rounded-lg border p-3 text-sm ${shareFeedback.type === "error" ? "border-red-400/20 bg-red-950/30 text-red-200" : "border-white/10 bg-white/5 text-white/80"}`}>{shareFeedback.message}</p> : null}
             {mediaSaving && !mediaFile ? <p role="status" className="mb-3 rounded-lg border border-white/10 bg-white/5 p-3 text-sm text-white/80">{bgStatus ?? "Uploading background..."}</p> : null}
             <ProfileRender
               profile={profile}

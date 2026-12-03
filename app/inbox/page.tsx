@@ -2,10 +2,11 @@
 
 import { useTypingIndicator } from "@/lib/useTypingIndicator";
 import Link from "next/link";
-import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Check, CheckCheck, Download, ImagePlus, MessageCircle, Mic, Send, Smile, SquarePen, Sticker, X } from "lucide-react";
+import { ArrowLeft, Ban, Check, CheckCheck, Copy, CornerUpLeft, Download, Flag, Forward, ImagePlus, MessageCircle, Mic, Phone, Send, Smile, SquarePen, Sticker, UserPlus, Users, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { useOverlayHistory } from "@/lib/useOverlayHistory";
 import StatusBar from "@/components/StatusBar";
 import { subscribeWithRecovery } from "@/lib/supabase/realtime";
 import { compressImage } from "@/lib/media/compress";
@@ -14,6 +15,8 @@ import { requestActivityPush } from "@/lib/notifications/client";
 import dynamic from "next/dynamic";
 import type { EmojiClickData, EmojiStyle, Theme } from "emoji-picker-react";
 import { STICKERS, stickerOf, stickerToken } from "@/lib/stickers";
+import VoiceMessagePlayer from "@/components/VoiceMessagePlayer";
+import ChatMediaViewer from "@/components/ChatMediaViewer";
 import {
   createZip,
   getCachedMedia,
@@ -24,17 +27,27 @@ import {
 } from "@/lib/inbox/local-store";
 
 type Person = { id: string; username: string; name: string | null; avatar_url: string | null };
+type GroupMember = Person & { role: "owner" | "admin" | "member" };
 type InboxSummary = {
   conversation_id: string;
-  participant_one: string;
-  participant_two: string;
+  participant_one: string | null;
+  participant_two: string | null;
   last_message_at: string;
   last_body: string | null;
   last_image_url: string | null;
   last_sender_id: string | null;
   unread_count: number;
+  conversation_type?: "direct" | "group";
+  group_name?: string | null;
+  group_photo_url?: string | null;
+  member_count?: number;
+  last_video_url?: string | null;
 };
-type Message = CachedMessage;
+type Message = CachedMessage & {
+  video_url?: string | null;
+  reply_to_message_id?: string | null;
+};
+type MediaViewerState = { src: string; type: "image" | "video"; label: string };
 
 const fieldClass = "w-full rounded-2xl border border-white/10 bg-zinc-900 px-4 py-3 text-sm text-white outline-none placeholder:text-zinc-500 focus:border-violet-400";
 const avatarLabel = (person: Person) => (person.name || person.username).slice(0, 1).toUpperCase();
@@ -44,9 +57,9 @@ const EmojiPicker = dynamic(() => import("emoji-picker-react"), {
   loading: () => <div className="h-[340px] animate-pulse rounded-xl bg-white/[0.04]" />,
 });
 
-async function uploadChatImage(image: Blob) {
+async function uploadChatImage(image: Blob, purpose: "chat-image" | "chat-group-image" = "chat-image") {
   const form = new FormData();
-  form.append("purpose", "chat-image");
+  form.append("purpose", purpose);
   form.append("file", image, "message.webp");
   const response = await fetch("/api/upload", { method: "POST", body: form });
   const result = await response.json() as { publicUrl?: string; error?: string };
@@ -62,6 +75,34 @@ async function uploadChatVoice(voice: Blob) {
   const result = await response.json() as { publicUrl?: string; error?: string };
   if (!response.ok || !result.publicUrl) throw new Error(result.error ?? "Voice message upload failed.");
   return result.publicUrl;
+}
+
+async function uploadChatVideo(video: Blob) {
+  const form = new FormData();
+  form.append("purpose", "chat-video");
+  form.append("file", video, "message-video.webm");
+  const response = await fetch("/api/upload", { method: "POST", body: form });
+  const result = await response.json() as { publicUrl?: string; error?: string };
+  if (!response.ok || !result.publicUrl) throw new Error(result.error ?? "Video upload failed.");
+  return result.publicUrl;
+}
+
+function readVideoDuration(file: File) {
+  return new Promise<number>((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement("video");
+    video.preload = "metadata";
+    video.onloadedmetadata = () => {
+      URL.revokeObjectURL(url);
+      if (!Number.isFinite(video.duration)) reject(new Error("Could not read the video duration."));
+      else resolve(video.duration);
+    };
+    video.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("Choose a valid MP4 or WebM video."));
+    };
+    video.src = url;
+  });
 }
 
 export default function InboxPage() {
@@ -86,9 +127,12 @@ export default function InboxPage() {
   const [draft, setDraft] = useState("");
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [videoPreview, setVideoPreview] = useState<string | null>(null);
   const [voiceFile, setVoiceFile] = useState<Blob | null>(null);
   const [voicePreview, setVoicePreview] = useState<string | null>(null);
   const [localMediaUrls, setLocalMediaUrls] = useState<Record<string, string>>({});
+  const [localMediaTypes, setLocalMediaTypes] = useState<Record<string, string>>({});
   const [recording, setRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [waveform, setWaveform] = useState<number[]>([]);
@@ -97,8 +141,24 @@ export default function InboxPage() {
   const [loading, setLoading] = useState(true);
   const [communityLoading, setCommunityLoading] = useState(true);
   const [sending, setSending] = useState(false);
+  const [sendFailed, setSendFailed] = useState(false);
+  const [sendStage, setSendStage] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [followingBusyId, setFollowingBusyId] = useState<string | null>(null);
+  const [groupDialogOpen, setGroupDialogOpen] = useState(false);
+  const [groupName, setGroupName] = useState("");
+  const [groupMemberIds, setGroupMemberIds] = useState<string[]>([]);
+  const [groupPhotoFile, setGroupPhotoFile] = useState<File | null>(null);
+  const [groupPhotoPreview, setGroupPhotoPreview] = useState<string | null>(null);
+  const [groupMembers, setGroupMembers] = useState<Record<string, GroupMember[]>>({});
+  const [groupRoles, setGroupRoles] = useState<Record<string, string>>({});
+  const [groupManagementOpen, setGroupManagementOpen] = useState(false);
+  const [groupCreating, setGroupCreating] = useState(false);
+  const [mediaViewer, setMediaViewer] = useState<MediaViewerState | null>(null);
+  const [replyingTo, setReplyingTo] = useState<Message | null>(null);
+  const [forwardingMessage, setForwardingMessage] = useState<Message | null>(null);
+  const [blockedPeer, setBlockedPeer] = useState(false);
+  const [blockedByPeer, setBlockedByPeer] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [realtimeDisconnected, setRealtimeDisconnected] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -107,6 +167,9 @@ export default function InboxPage() {
   const handledMessageRequest = useRef<string | null>(null);
   const localMediaUrlsRef = useRef<Record<string, string>>({});
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const sendingRef = useRef(false);
+  const sendRequestRef = useRef<{ fingerprint: string; id: string } | null>(null);
+  const forwardRequestRef = useRef<{ fingerprint: string; id: string } | null>(null);
   const recordingStreamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const waveformFrameRef = useRef<number | null>(null);
@@ -114,8 +177,10 @@ export default function InboxPage() {
   const recordingLimitRef = useRef<number | null>(null);
   const recordingStartedAtRef = useRef<number>(0);
   const chunksRef = useRef<Blob[]>([]);
+  const cancelRecordingRef = useRef(false);
   const recordingHeldRef = useRef(false);
   const recordingStartingRef = useRef(false);
+  const groupCreatingRef = useRef(false);
   const selectedConversationRef = useRef<string | null>(null);
   const loadSummariesRef = useRef<() => Promise<void>>(async () => undefined);
   const selectedSummary = summaries.find((summary) => summary.conversation_id === selectedConversationId) ?? null;
@@ -126,6 +191,19 @@ export default function InboxPage() {
     ? selectedSummary.participant_one === userId ? selectedSummary.participant_two : selectedSummary.participant_one
     : null;
   const otherPerson = otherId ? people[otherId] : null;
+  const selectedIsGroup = selectedSummary?.conversation_type === "group";
+  const selectedGroupMembers = selectedConversationId ? groupMembers[selectedConversationId] ?? [] : [];
+  const selectedGroupRole = selectedConversationId ? groupRoles[selectedConversationId] : undefined;
+  const selectedChatTitle = selectedIsGroup
+    ? selectedSummary?.group_name || "Group conversation"
+    : otherPerson?.name || otherPerson?.username || "Conversation";
+  const groupCandidates = useMemo(() => {
+    const unique = new Map<string, Person>();
+    [...friends, ...suggestions, ...searchResults].forEach((person) => {
+      if (person.id !== userId) unique.set(person.id, person);
+    });
+    return [...unique.values()];
+  }, [friends, searchResults, suggestions, userId]);
   const inboxLoading = !currentUser.ready || (!!userId && loading);
 
   const loadCommunity = useCallback(async () => {
@@ -189,16 +267,43 @@ export default function InboxPage() {
 
     const rows = (data ?? []) as InboxSummary[];
     setSummaries(rows);
-    const ids = [...new Set(rows.flatMap((row) => [row.participant_one, row.participant_two]))].filter((id) => id !== userId);
-    if (ids.length) {
-      const { data: profiles, error: profilesError } = await supabase.from("profiles").select("id,username,name,avatar_url").in("id", ids);
-      if (profilesError) setError(profilesError.message);
-      else {
-        setPeople((current) => ({
-          ...current,
-          ...Object.fromEntries(((profiles ?? []) as Person[]).map((person) => [person.id, person])),
-        }));
-      }
+    const groupIds = rows.filter((row) => row.conversation_type === "group").map((row) => row.conversation_id);
+    let memberRows: Array<{ conversation_id: string; user_id: string; role: "owner" | "admin" | "member" }> = [];
+    if (groupIds.length) {
+      const { data: memberships, error: membershipError } = await supabase
+        .from("conversation_members")
+        .select("conversation_id,user_id,role")
+        .in("conversation_id", groupIds);
+      if (membershipError) setError(membershipError.message);
+      else memberRows = memberships ?? [];
+    }
+    const ids = [...new Set([
+      ...rows.flatMap((row) => [row.participant_one, row.participant_two]),
+      ...memberRows.map((member) => member.user_id),
+    ])].filter((id): id is string => !!id && id !== userId);
+    const { data: profiles, error: profilesError } = ids.length
+      ? await supabase.from("profiles").select("id,username,name,avatar_url").in("id", ids)
+      : { data: [], error: null };
+    if (profilesError) setError(profilesError.message);
+    else {
+      const profileRows = (profiles ?? []) as Person[];
+      const profileById = new Map(profileRows.map((person) => [person.id, person]));
+      setPeople((current) => ({
+        ...current,
+        ...Object.fromEntries(profileRows.map((person) => [person.id, person])),
+      }));
+      const membersByConversation: Record<string, GroupMember[]> = {};
+      memberRows.forEach((member) => {
+        const person = profileById.get(member.user_id);
+        if (person) membersByConversation[member.conversation_id] = [
+          ...(membersByConversation[member.conversation_id] ?? []),
+          { ...person, role: member.role },
+        ];
+      });
+      setGroupMembers(membersByConversation);
+      setGroupRoles(Object.fromEntries(memberRows
+        .filter((member) => member.user_id === userId)
+        .map((member) => [member.conversation_id, member.role])));
     }
     setLoading(false);
   }, [supabase, userId]);
@@ -219,7 +324,7 @@ export default function InboxPage() {
 
     const { data, error: messagesError } = await supabase
       .from("messages")
-      .select("id,conversation_id,sender_id,body,image_url,voice_url,created_at")
+      .select("id,conversation_id,sender_id,body,image_url,voice_url,video_url,reply_to_message_id,created_at")
       .eq("conversation_id", conversationId)
       .order("created_at", { ascending: true })
       .limit(200);
@@ -243,8 +348,7 @@ export default function InboxPage() {
     }
 
     for (const message of rows) {
-      const mediaUrl = message.voice_url ?? message.image_url;
-      if (!mediaUrl) continue;
+      const mediaUrl = message.voice_url ?? message.video_url ?? message.image_url;
 
       let cachedMedia = null;
       try {
@@ -253,7 +357,7 @@ export default function InboxPage() {
         setError(cacheError instanceof Error ? cacheError.message : "Could not read local chat media.");
       }
 
-      if (!cachedMedia) {
+      if (!cachedMedia && mediaUrl) {
         try {
           const remoteIsChatMedia = mediaUrl.includes("/chat-media/");
           const response = await fetch(remoteIsChatMedia ? `/api/chat/media/${message.id}` : mediaUrl);
@@ -267,12 +371,14 @@ export default function InboxPage() {
       }
 
       if (cachedMedia) {
+        const cachedMimeType = cachedMedia.mimeType || cachedMedia.blob.type;
+        setLocalMediaTypes((current) => ({ ...current, [message.id]: cachedMimeType }));
         if (!localMediaUrlsRef.current[message.id]) {
           const localUrl = URL.createObjectURL(cachedMedia.blob);
           localMediaUrlsRef.current = { ...localMediaUrlsRef.current, [message.id]: localUrl };
           setLocalMediaUrls(localMediaUrlsRef.current);
         }
-        if (messageCacheReady && message.sender_id !== userId && mediaUrl.includes("/chat-media/")) {
+        if (messageCacheReady && message.sender_id !== userId && mediaUrl?.includes("/chat-media/")) {
           try {
             const response = await fetch("/api/chat/media/delivered", {
               method: "POST",
@@ -285,9 +391,10 @@ export default function InboxPage() {
             }
             const deliveredMessage = {
               ...message,
-              body: message.body || (message.voice_url ? "Voice message" : "Photo"),
+              body: message.body || (message.voice_url ? "Voice message" : message.video_url ? "Video" : "Photo"),
               image_url: null,
               voice_url: null,
+              video_url: null,
             };
             rows = rows.map((row) => row.id === message.id ? deliveredMessage : row);
             await saveCachedMessages([deliveredMessage]);
@@ -417,6 +524,14 @@ export default function InboxPage() {
   }, [imagePreview]);
 
   useEffect(() => {
+    if (videoPreview) return () => URL.revokeObjectURL(videoPreview);
+  }, [videoPreview]);
+
+  useEffect(() => {
+    if (groupPhotoPreview) return () => URL.revokeObjectURL(groupPhotoPreview);
+  }, [groupPhotoPreview]);
+
+  useEffect(() => {
     if (voicePreview) return () => URL.revokeObjectURL(voicePreview);
   }, [voicePreview]);
 
@@ -453,10 +568,30 @@ export default function InboxPage() {
   }, [search, supabase, userId]);
 
   const openConversation = useCallback((conversationId: string, senderId?: string) => {
+    sendRequestRef.current = null;
     setMessages([]);
     setReadMessageIds(new Set());
     setSelectedConversationId(conversationId);
     void loadMessages(conversationId);
+    setBlockedPeer(false);
+    setBlockedByPeer(false);
+    const summary = summariesRef.current.find((item) => item.conversation_id === conversationId);
+    const peerId = summary?.conversation_type === "group" || !summary
+      ? null
+      : summary.participant_one === userId ? summary.participant_two : summary.participant_one;
+    if (userId && peerId) {
+      void Promise.all([
+        supabase.from("user_blocks").select("blocker_id").eq("blocker_id", userId).eq("blocked_id", peerId).maybeSingle(),
+        supabase.from("user_blocks").select("blocker_id").eq("blocker_id", peerId).eq("blocked_id", userId).maybeSingle(),
+      ]).then(([outgoing, incoming]) => {
+        if (outgoing.error || incoming.error) {
+          setError(outgoing.error?.message ?? incoming.error?.message ?? "Could not verify block status.");
+          return;
+        }
+        setBlockedPeer(Boolean(outgoing.data));
+        setBlockedByPeer(Boolean(incoming.data));
+      });
+    }
     if (userId && senderId) {
       void supabase.from("notifications")
         .update({ read_at: new Date().toISOString() })
@@ -466,6 +601,25 @@ export default function InboxPage() {
         .is("read_at", null)
         .then(({ error: notificationError }) => {
           if (notificationError) setError(notificationError.message);
+        });
+    } else if (userId) {
+      void supabase.from("messages").select("id").eq("conversation_id", conversationId).limit(500)
+        .then(({ data: rows, error: messageIdsError }) => {
+          if (messageIdsError) {
+            setError(messageIdsError.message);
+            return;
+          }
+          const messageIds = (rows ?? []).map((row) => row.id as string);
+          if (!messageIds.length) return;
+          void supabase.from("notifications")
+            .update({ read_at: new Date().toISOString() })
+            .eq("recipient_id", userId)
+            .eq("type", "message")
+            .is("read_at", null)
+            .in("message_id", messageIds)
+            .then(({ error: notificationError }) => {
+              if (notificationError) setError(notificationError.message);
+            });
         });
     }
   }, [loadMessages, supabase, userId]);
@@ -510,6 +664,97 @@ export default function InboxPage() {
     await loadSummaries();
     openConversation(data.id, person.id);
   }, [loadSummaries, openConversation, summaries, supabase, userId]);
+
+  const createGroupConversation = async () => {
+    const name = groupName.trim();
+    if (!userId || groupCreatingRef.current) return;
+    if (!name || groupMemberIds.length < 2) {
+      setError("Enter a group name and select at least two other people.");
+      return;
+    }
+    groupCreatingRef.current = true;
+    setGroupCreating(true);
+    setError(null);
+    try {
+      const photo = groupPhotoFile ? await compressImage(groupPhotoFile, 150 * 1024) : null;
+      const groupPhotoUrl = photo ? await uploadChatImage(photo, "chat-group-image") : null;
+      const { data: conversationId, error: createError } = await supabase.rpc("create_group_conversation", {
+        p_name: name,
+        p_member_ids: groupMemberIds,
+        p_photo_url: groupPhotoUrl,
+      });
+      if (createError) throw new Error(createError.message);
+      if (typeof conversationId !== "string") throw new Error("The group was created but its conversation ID was not returned.");
+      setGroupDialogOpen(false);
+      setGroupName("");
+      setGroupMemberIds([]);
+      setGroupPhotoFile(null);
+      setGroupPhotoPreview(null);
+      await loadSummaries();
+      openConversation(conversationId);
+    } catch (createError) {
+      setError(createError instanceof Error ? createError.message : "Could not create the group.");
+    } finally {
+      groupCreatingRef.current = false;
+      setGroupCreating(false);
+    }
+  };
+
+  const toggleGroupMember = (personId: string) => {
+    setGroupMemberIds((current) => current.includes(personId)
+      ? current.filter((id) => id !== personId)
+      : [...current, personId]);
+  };
+
+  const toggleBlockedPeer = async () => {
+    if (!userId || !otherId || selectedIsGroup) return;
+    const isBlocked = blockedPeer;
+    const confirmed = window.confirm(isBlocked
+      ? `Unblock ${otherPerson?.name || otherPerson?.username}?`
+      : `Block ${otherPerson?.name || otherPerson?.username}? They will not be able to send messages in this direct chat.`);
+    if (!confirmed) return;
+    const query = supabase.from("user_blocks");
+    const { error: blockError } = isBlocked
+      ? await query.delete().eq("blocker_id", userId).eq("blocked_id", otherId)
+      : await query.insert({ blocker_id: userId, blocked_id: otherId });
+    if (blockError) {
+      setError(blockError.message);
+      return;
+    }
+    setBlockedPeer(!isBlocked);
+    setError(isBlocked ? "User unblocked." : "User blocked.");
+  };
+
+  const changeGroupMemberRole = async (memberId: string, role: "admin" | "member") => {
+    if (!selectedConversationId) return;
+    const { error: roleError } = await supabase.rpc("set_group_member_role", {
+      p_conversation_id: selectedConversationId,
+      p_user_id: memberId,
+      p_role: role,
+    });
+    if (roleError) {
+      setError(roleError.message);
+      return;
+    }
+    await loadSummaries();
+  };
+
+  const removeGroupMember = async (memberId: string) => {
+    if (!selectedConversationId || !window.confirm("Remove this member from the group?")) return;
+    const { error: removeError } = await supabase.rpc("remove_group_member", {
+      p_conversation_id: selectedConversationId,
+      p_user_id: memberId,
+    });
+    if (removeError) {
+      setError(removeError.message);
+      return;
+    }
+    if (memberId === userId) {
+      setGroupManagementOpen(false);
+      setSelectedConversationId(null);
+    }
+    await loadSummaries();
+  };
 
   useEffect(() => {
     if (!currentUser.ready || !userId || loading) return;
@@ -564,23 +809,57 @@ export default function InboxPage() {
 
   const chooseImage = (file?: File) => {
     if (!file) return;
-    if (voiceFile || recording) {
-      setError("Send or remove the voice message before attaching a photo.");
+    if (voiceFile || videoFile || recording) {
+      setError("Send or remove the current attachment before choosing another.");
+      return;
+    }
+    if (file.type.startsWith("video/")) {
+      void chooseVideo(file);
       return;
     }
     if (!file.type.startsWith("image/")) {
-      setError("Choose an image file.");
+      setError("Choose an image or MP4/WebM video.");
       return;
     }
     setError(null);
+    sendRequestRef.current = null;
     setImageFile(file);
     setImagePreview(URL.createObjectURL(file));
   };
 
+  const chooseVideo = async (file?: File) => {
+    if (!file) return;
+    if (voiceFile || imageFile || recording) {
+      setError("Send or remove the current attachment before choosing a video.");
+      return;
+    }
+    if (!["video/mp4", "video/webm"].includes(file.type)) {
+      setError("Choose an MP4 or WebM video.");
+      return;
+    }
+    if (file.size > 2.5 * 1024 * 1024) {
+      setError("Chat videos must be 2.5 MB or less.");
+      return;
+    }
+    try {
+      const duration = await readVideoDuration(file);
+      if (duration > 30) {
+        setError("Chat videos must be 30 seconds or shorter.");
+        return;
+      }
+      setError(null);
+      sendRequestRef.current = null;
+      setVideoFile(file);
+      setVideoPreview(URL.createObjectURL(file));
+    } catch (videoError) {
+      setError(videoError instanceof Error ? videoError.message : "Could not read the selected video.");
+    }
+  };
+
   const startRecording = async () => {
     if (recording || recordingStartingRef.current || recorderRef.current?.state === "recording") return;
-    if (imageFile) {
-      setError("Send or remove the photo before recording a voice message.");
+    if (imageFile || videoFile) {
+      setError("Send or remove the attachment before recording a voice message.");
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
@@ -630,7 +909,10 @@ export default function InboxPage() {
       recorder.onerror = () => setError("Voice recording failed. Please try again.");
       recorder.onstop = () => {
         const voice = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
-        if (voice.size) {
+        if (cancelRecordingRef.current) {
+          cancelRecordingRef.current = false;
+        } else if (voice.size) {
+          sendRequestRef.current = null;
           setVoiceFile(voice);
           setVoicePreview(URL.createObjectURL(voice));
         }
@@ -674,6 +956,13 @@ export default function InboxPage() {
     if (recorderRef.current?.state === "recording") recorderRef.current.stop();
   };
 
+  const cancelRecording = () => {
+    recordingHeldRef.current = false;
+    cancelRecordingRef.current = true;
+    chunksRef.current = [];
+    if (recorderRef.current?.state === "recording") recorderRef.current.stop();
+  };
+
   const exportConversation = async () => {
     if (!selectedConversationId || !userId || exporting) return;
     setExporting(true);
@@ -683,16 +972,18 @@ export default function InboxPage() {
       if (!history.length) throw new Error("There is no chat history saved on this device yet.");
       const attachments: Array<{ name: string; data: Uint8Array }> = [];
       const transcript: string[] = [
-        `Maestra Vibe chat with ${otherPerson?.name || otherPerson?.username || "member"}`,
+        `Maestra Vibe chat with ${selectedChatTitle}`,
         `Conversation ID: ${selectedConversationId}`,
         "",
       ];
       for (const message of history) {
-        const sender = message.sender_id === userId ? "You" : otherPerson?.name || otherPerson?.username || "Other person";
-        transcript.push(`[${new Date(message.created_at).toLocaleString()}] ${sender}: ${stickerOf(message.body) ? "Sticker" : message.body || (message.voice_url ? "Voice message" : message.image_url ? "Photo" : "")}`);
+        const sender = message.sender_id === userId ? "You" : people[message.sender_id]?.name || people[message.sender_id]?.username || "Other person";
+        transcript.push(`[${new Date(message.created_at).toLocaleString()}] ${sender}: ${stickerOf(message.body) ? "Sticker" : message.body || (message.voice_url ? "Voice message" : message.video_url ? "Video" : message.image_url ? "Photo" : "")}`);
         const media = await getCachedMedia(message.id);
         if (media) {
-          const extension = media.mimeType.includes("audio") ? "webm" : "webp";
+          const extension = media.mimeType.includes("audio") ? "webm"
+            : media.mimeType.includes("video") ? media.mimeType.includes("mp4") ? "mp4" : "webm"
+              : "webp";
           attachments.push({
             name: `media/${new Date(message.created_at).getTime()}-${message.id}.${extension}`,
             data: new Uint8Array(await media.blob.arrayBuffer()),
@@ -720,23 +1011,41 @@ export default function InboxPage() {
     const el = draftRef.current;
     const start = el?.selectionStart ?? draft.length;
     const end = el?.selectionEnd ?? draft.length;
+    sendRequestRef.current = null;
     setDraft((draft.slice(0, start) + emoji + draft.slice(end)).slice(0, 4000));
     requestAnimationFrame(() => el?.setSelectionRange(start + emoji.length, start + emoji.length));
   };
 
   const sendMessage = async (stickerBody?: string) => {
-    if (!userId || !selectedConversationId || sending || recording) return;
+    if (!userId || !selectedConversationId || sendingRef.current || recording) return;
     const selectedImage = stickerBody ? null : imageFile;
+    const selectedVideo = stickerBody ? null : videoFile;
     const selectedVoice = stickerBody ? null : voiceFile;
     const text = (stickerBody ?? draft).trim();
-    if (!text && !selectedImage && !selectedVoice) return;
-    if (selectedImage && selectedVoice) {
-      setError("Send a photo and a voice message separately.");
+    if (!text && !selectedImage && !selectedVideo && !selectedVoice) return;
+    if ([selectedImage, selectedVideo, selectedVoice].filter(Boolean).length > 1) {
+      setError("Send one media attachment per message.");
+      return;
+    }
+    if (blockedPeer || blockedByPeer) {
+      setError(blockedPeer ? "You blocked this person. Unblock them to send a message." : "This person has blocked you.");
       return;
     }
     const conversationId = selectedConversationId;
-    const body = text || (selectedVoice ? "Voice message" : selectedImage ? "Photo" : "");
-    const pendingId = `pending:${crypto.randomUUID()}`;
+    const body = text || (selectedVoice ? "Voice message" : selectedVideo ? "Video" : selectedImage ? "Photo" : "");
+    const requestFingerprint = JSON.stringify({
+      conversationId,
+      body,
+      image: selectedImage ? `${selectedImage.name}:${selectedImage.size}:${selectedImage.lastModified}` : null,
+      video: selectedVideo ? `${selectedVideo.name}:${selectedVideo.size}:${selectedVideo.lastModified}` : null,
+      voice: selectedVoice ? `${selectedVoice.type}:${selectedVoice.size}` : null,
+      replyTo: replyingTo?.id ?? null,
+    });
+    if (sendRequestRef.current?.fingerprint !== requestFingerprint) {
+      sendRequestRef.current = { fingerprint: requestFingerprint, id: crypto.randomUUID() };
+    }
+    const requestId = sendRequestRef.current.id;
+    const pendingId = `pending:${requestId}`;
     const createdAt = new Date().toISOString();
     const optimistic: Message = {
       id: pendingId,
@@ -745,6 +1054,9 @@ export default function InboxPage() {
       body,
       image_url: selectedImage ? imagePreview : null,
       voice_url: selectedVoice ? voicePreview : null,
+      video_url: selectedVideo ? videoPreview : null,
+      reply_to_message_id: replyingTo?.id ?? null,
+      client_request_id: requestId,
       created_at: createdAt,
     };
     const priorSummary = summariesRef.current.find((summary) => summary.conversation_id === conversationId);
@@ -756,31 +1068,65 @@ export default function InboxPage() {
       last_image_url: selectedImage ? imagePreview : null,
       last_sender_id: userId,
     } : summary).sort((left, right) => right.last_message_at.localeCompare(left.last_message_at)));
+    sendingRef.current = true;
     setSending(true);
+    setSendFailed(false);
     setError(null);
     try {
+      setSendStage(selectedImage || selectedVideo || selectedVoice ? "Preparing attachment…" : "Sending message…");
       const compressedImage = selectedImage ? await compressImage(selectedImage, 150 * 1024) : null;
-      const [imageUrl, voiceUrl] = await Promise.all([
-        compressedImage ? uploadChatImage(compressedImage) : Promise.resolve(null),
-        selectedVoice ? uploadChatVoice(selectedVoice) : Promise.resolve(null),
-      ]);
-      const { data: sentMessage, error: sendError } = await supabase.from("messages").insert({
-        conversation_id: conversationId,
-        sender_id: userId,
-        body,
-        image_url: imageUrl,
-        voice_url: voiceUrl,
-      }).select("id,conversation_id,sender_id,body,image_url,voice_url,created_at").single();
-      if (sendError) throw new Error(sendError.message);
+      const { data: existingMessage, error: existingError } = await supabase
+        .from("messages")
+        .select("id,conversation_id,sender_id,body,image_url,voice_url,video_url,reply_to_message_id,client_request_id,created_at")
+        .eq("sender_id", userId)
+        .eq("client_request_id", requestId)
+        .maybeSingle();
+      if (existingError) throw new Error(existingError.message);
+      let sentMessage = existingMessage;
+      if (!sentMessage) {
+        if (selectedImage || selectedVideo || selectedVoice) setSendStage("Uploading media…");
+        const [imageUrl, voiceUrl, videoUrl] = await Promise.all([
+          compressedImage ? uploadChatImage(compressedImage) : Promise.resolve(null),
+          selectedVoice ? uploadChatVoice(selectedVoice) : Promise.resolve(null),
+          selectedVideo ? uploadChatVideo(selectedVideo) : Promise.resolve(null),
+        ]);
+        setSendStage("Saving message…");
+        const { data: insertedMessage, error: sendError } = await supabase.from("messages").insert({
+          conversation_id: conversationId,
+          sender_id: userId,
+          body,
+          image_url: imageUrl,
+          voice_url: voiceUrl,
+          video_url: videoUrl,
+          reply_to_message_id: replyingTo?.id ?? null,
+          client_request_id: requestId,
+        }).select("id,conversation_id,sender_id,body,image_url,voice_url,video_url,reply_to_message_id,client_request_id,created_at").single();
+        sentMessage = insertedMessage;
+        if (sendError) {
+          if (sendError.code !== "23505") throw new Error(sendError.message);
+          const { data: racedMessage, error: lookupError } = await supabase
+            .from("messages")
+            .select("id,conversation_id,sender_id,body,image_url,voice_url,video_url,reply_to_message_id,client_request_id,created_at")
+            .eq("sender_id", userId)
+            .eq("client_request_id", requestId)
+            .maybeSingle();
+          if (lookupError) throw new Error(lookupError.message);
+          if (!racedMessage) throw new Error(sendError.message);
+          sentMessage = racedMessage;
+        }
+      }
+      if (!sentMessage) throw new Error("The message was not saved.");
       const savedMessage = sentMessage as Message;
       await saveCachedMessages([savedMessage]);
       if (compressedImage) await saveCachedMedia(savedMessage.id, compressedImage);
       if (selectedVoice) await saveCachedMedia(savedMessage.id, selectedVoice);
-      const cachedBlob = compressedImage ?? selectedVoice;
+      if (selectedVideo) await saveCachedMedia(savedMessage.id, selectedVideo);
+      const cachedBlob = compressedImage ?? selectedVoice ?? selectedVideo;
       if (cachedBlob) {
         const mediaUrl = URL.createObjectURL(cachedBlob);
         localMediaUrlsRef.current = { ...localMediaUrlsRef.current, [savedMessage.id]: mediaUrl };
         setLocalMediaUrls(localMediaUrlsRef.current);
+        setLocalMediaTypes((current) => ({ ...current, [savedMessage.id]: cachedBlob.type }));
       }
       setMessages((current) => {
         if (current.some((message) => message.id === savedMessage.id)) {
@@ -795,14 +1141,19 @@ export default function InboxPage() {
         last_image_url: savedMessage.image_url,
         last_sender_id: savedMessage.sender_id,
       } : summary).sort((left, right) => right.last_message_at.localeCompare(left.last_message_at)));
+      sendRequestRef.current = null;
       if (!stickerBody) {
         setDraft("");
         setImageFile(null);
         setImagePreview(null);
+        setVideoFile(null);
+        setVideoPreview(null);
         setVoiceFile(null);
         setVoicePreview(null);
+        setReplyingTo(null);
       }
       setPicker(null);
+      setSendStage(null);
       void requestActivityPush({ type: "message", messageId: savedMessage.id }).then((pushError) => {
         if (pushError) setError("Message sent, but its push notification could not be delivered.");
       });
@@ -811,16 +1162,154 @@ export default function InboxPage() {
       setSummaries((current) => current.map((summary) => summary.conversation_id === conversationId && summary.last_message_at === createdAt
         ? priorSummary ?? summary
         : summary));
+      setSendFailed(true);
+      setSendStage(null);
       setError(sendFailure instanceof Error ? sendFailure.message : "Could not send this message.");
     } finally {
+      sendingRef.current = false;
+      setSendStage(null);
       setSending(false);
     }
   };
 
+  const copyMessage = async (message: Message) => {
+    const text = message.body || (message.voice_url ? "Voice message" : message.video_url ? "Video" : message.image_url ? "Photo" : "");
+    if (!text) {
+      setError("This message has no text to copy.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (copyError) {
+      setError(copyError instanceof Error ? copyError.message : "Could not copy this message.");
+    }
+  };
+
+  const reportMessage = async (message: Message) => {
+    if (!userId || message.sender_id === userId) return;
+    const reason = window.prompt("Report reason: harassment, spam, threats, or other", "other");
+    if (!reason) return;
+    if (!["harassment", "spam", "threats", "other"].includes(reason)) {
+      setError("Choose harassment, spam, threats, or other as the report reason.");
+      return;
+    }
+    const { error: reportError } = await supabase.from("chat_message_reports").insert({
+      message_id: message.id,
+      reporter_id: userId,
+      reported_user_id: message.sender_id,
+      reason,
+    });
+    if (reportError) setError(reportError.code === "23505" ? "You already reported this message." : reportError.message);
+    else setError("Message report submitted.");
+  };
+
+  const forwardMessage = async (message: Message, target: InboxSummary) => {
+    if (!userId || sendingRef.current) return;
+    const fingerprint = `${message.id}:${target.conversation_id}`;
+    if (forwardRequestRef.current?.fingerprint !== fingerprint) {
+      forwardRequestRef.current = { fingerprint, id: crypto.randomUUID() };
+    }
+    const requestId = forwardRequestRef.current.id;
+    sendingRef.current = true;
+    setSending(true);
+    setError(null);
+    setSendFailed(false);
+    try {
+      const { data: alreadyForwarded, error: existingError } = await supabase
+        .from("messages")
+        .select("id")
+        .eq("sender_id", userId)
+        .eq("client_request_id", requestId)
+        .maybeSingle();
+      if (existingError) throw new Error(existingError.message);
+      if (alreadyForwarded) {
+        forwardRequestRef.current = null;
+        setForwardingMessage(null);
+        await loadSummaries();
+        return;
+      }
+      let cachedMedia = await getCachedMedia(message.id);
+      const mediaUrlForForward = message.voice_url ?? message.video_url ?? message.image_url;
+      if (!cachedMedia && mediaUrlForForward) {
+        const remoteIsChatMedia = mediaUrlForForward.includes("/chat-media/");
+        const response = await fetch(remoteIsChatMedia ? `/api/chat/media/${message.id}` : mediaUrlForForward);
+        if (!response.ok) throw new Error("The attachment could not be downloaded for forwarding.");
+        const blob = await response.blob();
+        await saveCachedMedia(message.id, blob);
+        cachedMedia = { messageId: message.id, blob, mimeType: blob.type };
+      }
+      const mediaType = cachedMedia?.mimeType || cachedMedia?.blob.type || localMediaTypes[message.id] || "";
+      let imageUrl: string | null = null;
+      let voiceUrl: string | null = null;
+      let videoUrl: string | null = null;
+      if (cachedMedia) {
+        if (mediaType.startsWith("image/")) imageUrl = await uploadChatImage(cachedMedia.blob);
+        else if (mediaType.startsWith("audio/")) voiceUrl = await uploadChatVoice(cachedMedia.blob);
+        else if (mediaType.startsWith("video/")) videoUrl = await uploadChatVideo(cachedMedia.blob);
+        else throw new Error("This cached attachment type cannot be forwarded.");
+      }
+      const author = message.sender_id === userId
+        ? "you"
+        : people[message.sender_id]?.name || people[message.sender_id]?.username || "a member";
+      const mediaLabel = voiceUrl ? "Voice message" : videoUrl ? "Video" : imageUrl ? "Photo" : "";
+      const body = `Forwarded from ${author}: ${message.body || mediaLabel}`.trim().slice(0, 4000);
+      const { data: insertedForward, error: forwardError } = await supabase.from("messages").insert({
+        conversation_id: target.conversation_id,
+        sender_id: userId,
+        body,
+        image_url: imageUrl,
+        voice_url: voiceUrl,
+        video_url: videoUrl,
+        client_request_id: requestId,
+      }).select("id,conversation_id,sender_id,body,image_url,voice_url,video_url,reply_to_message_id,client_request_id,created_at").single();
+      let forwarded = insertedForward;
+      if (forwardError) {
+        if (forwardError.code !== "23505") throw new Error(forwardError.message);
+        const { data: existingForward, error: lookupError } = await supabase
+          .from("messages")
+          .select("id,conversation_id,sender_id,body,image_url,voice_url,video_url,reply_to_message_id,client_request_id,created_at")
+          .eq("sender_id", userId)
+          .eq("client_request_id", requestId)
+          .maybeSingle();
+        if (lookupError) throw new Error(lookupError.message);
+        if (!existingForward) throw new Error(forwardError.message);
+        forwarded = existingForward;
+      }
+      if (!forwarded) throw new Error("The forwarded message was not saved.");
+      await saveCachedMessages([forwarded as Message]);
+      if (cachedMedia) {
+        await saveCachedMedia(forwarded.id, cachedMedia.blob);
+        const url = URL.createObjectURL(cachedMedia.blob);
+        localMediaUrlsRef.current = { ...localMediaUrlsRef.current, [forwarded.id]: url };
+        setLocalMediaUrls(localMediaUrlsRef.current);
+        setLocalMediaTypes((current) => ({ ...current, [forwarded.id]: mediaType }));
+      }
+      forwardRequestRef.current = null;
+      setForwardingMessage(null);
+      setSendFailed(false);
+      void requestActivityPush({ type: "message", messageId: forwarded.id });
+      await loadSummaries();
+    } catch (forwardError) {
+      setSendFailed(true);
+      setError(forwardError instanceof Error ? forwardError.message : "Could not forward this message.");
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  };
+
+  const closeMediaViewer = useCallback(() => setMediaViewer(null), []);
+  const closeGroupDialog = useCallback(() => setGroupDialogOpen(false), []);
+  const closeForwardDialog = useCallback(() => setForwardingMessage(null), []);
+  const closeGroupManagement = useCallback(() => setGroupManagementOpen(false), []);
+  useOverlayHistory(closeGroupDialog, groupDialogOpen);
+  useOverlayHistory(closeForwardDialog, Boolean(forwardingMessage));
+  useOverlayHistory(closeGroupManagement, groupManagementOpen);
   const { peerTyping } = useTypingIndicator({ supabase, conversationId: selectedConversationId, userId, draft });
   const unreadTotal = summaries.reduce((total, summary) => total + Number(summary.unread_count), 0);
 
   return (
+    <>
     <main className="mx-auto flex h-[calc(100dvh-5rem)] max-w-7xl overflow-hidden border-x border-white/10 bg-[#07061a] text-zinc-100 md:h-dvh">
       <aside className={`flex w-full shrink-0 flex-col border-r border-white/10 bg-[#0e0b20] sm:w-[340px] lg:w-[390px] ${selectedConversationId ? "hidden sm:flex" : "flex"}`}>
         <header className="border-b border-white/10 px-4 pb-4 pt-5">
@@ -829,7 +1318,10 @@ export default function InboxPage() {
               <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-violet-300">Messages</p>
               <h1 className="mt-1 text-2xl font-bold text-white">Inbox{unreadTotal ? <span className="ml-2 text-sm font-semibold text-violet-300">{unreadTotal}</span> : null}</h1>
             </div>
-            <button type="button" onClick={() => { setInboxTab("Messages"); searchInputRef.current?.focus(); }} aria-label="Compose message" className="flex h-10 w-10 items-center justify-center rounded-full bg-linear-to-r from-[#7c3aed] to-[#2563eb] text-white"><SquarePen className="h-5 w-5" /></button>
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={() => { setGroupDialogOpen(true); setError(null); }} aria-label="Create group conversation" title="Create group" className="flex h-11 w-11 items-center justify-center rounded-full border border-white/10 text-zinc-200 hover:bg-white/10"><UserPlus className="h-5 w-5" /></button>
+              <button type="button" onClick={() => { setInboxTab("Messages"); searchInputRef.current?.focus(); }} aria-label="Compose message" className="flex h-11 w-11 items-center justify-center rounded-full bg-linear-to-r from-[#7c3aed] to-[#2563eb] text-white"><SquarePen className="h-5 w-5" /></button>
+            </div>
           </div>
           <div className="mb-4 flex rounded-full bg-[#110f2e] p-1" role="tablist" aria-label="Inbox sections">
             {(["Messages", "Status"] as const).map((item) => <button key={item} type="button" role="tab" aria-selected={inboxTab === item} onClick={() => setInboxTab(item)} className={`h-10 flex-1 rounded-full text-sm font-semibold ${inboxTab === item ? "bg-linear-to-r from-[#7c3aed] to-[#2563eb] text-white" : "text-[#a8a2c9]"}`}>{item}</button>)}
@@ -861,18 +1353,10 @@ export default function InboxPage() {
           ) : (
           <>
           {userId ? (
-            <section className="border-b border-white/[0.06] px-4 py-4">
-              <h2 className="mb-3 text-xs font-semibold uppercase tracking-[0.16em] text-zinc-400">Friends</h2>
-              {communityLoading ? <p className="text-xs text-zinc-500">Loading friends...</p> : friends.length ? (
-                <div className="flex gap-4 overflow-x-auto pb-1">
-                  {friends.map((person) => (
-                    <button key={person.id} onClick={() => void startConversation(person)} className="flex w-16 shrink-0 flex-col items-center gap-1.5 text-center" aria-label={`Message ${person.name || person.username}`}>
-                      <Avatar person={person} />
-                      <span className="w-full truncate text-[11px] text-zinc-300">{person.name || person.username}</span>
-                    </button>
-                  ))}
-                </div>
-              ) : <p className="text-xs text-zinc-500">Mutual follows will appear here.</p>}
+            <section className="border-b border-white/[0.06] px-4 py-3">
+              <Suspense fallback={<div className="h-24 animate-pulse rounded-xl bg-white/[0.03]" />}>
+                <StatusBar userId={userId} />
+              </Suspense>
             </section>
           ) : null}
 
@@ -881,14 +1365,26 @@ export default function InboxPage() {
             {inboxLoading ? <p className="px-4 py-6 text-center text-sm text-zinc-500">Loading conversations...</p> : null}
             {userId && !inboxLoading && !summaries.length ? <p className="px-4 py-5 text-sm text-zinc-500">No conversations yet. Message a friend or someone suggested below.</p> : null}
             {summaries.map((summary) => {
+              const isGroup = summary.conversation_type === "group";
               const personId = summary.participant_one === userId ? summary.participant_two : summary.participant_one;
-              const person = people[personId];
-              const preview = summary.last_image_url ? "📷 Photo" : stickerOf(summary.last_body ?? "") ? "Sticker" : summary.last_body || "Start a conversation";
+              const person = personId ? people[personId] : undefined;
+              const preview = summary.last_image_url ? "📷 Photo"
+                : summary.last_video_url ? "🎥 Video"
+                  : stickerOf(summary.last_body ?? "") ? "Sticker"
+                    : summary.last_body || "Start a conversation";
+              const conversationTitle = isGroup ? summary.group_name || "Group conversation" : person?.name || person?.username || "Maestra member";
               return (
-                <button key={summary.conversation_id} onClick={() => openConversation(summary.conversation_id, personId)} className={`flex w-full items-center gap-3 border-b border-white/[0.06] px-4 py-3.5 text-left transition hover:bg-white/[0.04] ${selectedConversationId === summary.conversation_id ? "bg-violet-400/[0.08]" : ""}`}>
-                  <Avatar person={person} />
+                <button key={summary.conversation_id} onClick={() => openConversation(summary.conversation_id, personId ?? undefined)} className={`flex w-full items-center gap-3 border-b border-white/[0.06] px-4 py-3.5 text-left transition hover:bg-white/[0.04] ${selectedConversationId === summary.conversation_id ? "bg-violet-400/[0.08]" : ""}`}>
+                  {isGroup ? summary.group_photo_url
+                    ? <span className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-violet-500/20">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={summary.group_photo_url} alt="" className="h-full w-full object-cover" />
+                    </span>
+                    : <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-violet-500/20 text-violet-200"><Users className="h-5 w-5" /></span>
+                    : <Avatar person={person} />}
                   <span className="min-w-0 flex-1">
-                    <span className="flex items-center justify-between gap-2"><span className="truncate text-sm font-semibold text-white">{person?.name || person?.username || "Maestra member"}</span><time className="shrink-0 text-[10px] text-zinc-500">{formatMessageTime(summary.last_message_at)}</time></span>
+                    <span className="flex items-center justify-between gap-2"><span className="truncate text-sm font-semibold text-white">{conversationTitle}</span><time className="shrink-0 text-[10px] text-zinc-500">{formatMessageTime(summary.last_message_at)}</time></span>
+                    {isGroup ? <span className="mt-0.5 block text-[10px] text-violet-200/70">{summary.member_count ?? 0} members</span> : null}
                     <span className="mt-1 flex items-center justify-between gap-2"><span className={`truncate text-xs ${summary.unread_count ? "font-semibold text-zinc-200" : "text-zinc-500"}`}>{summary.last_sender_id === userId && summary.last_body ? "You: " : ""}{preview}</span>{summary.unread_count ? <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-violet-500 px-1 text-[10px] font-bold text-white">{summary.unread_count}</span> : null}</span>
                   </span>
                 </button>
@@ -899,9 +1395,9 @@ export default function InboxPage() {
           {userId ? (
             <section className="border-t border-white/[0.06] px-4 py-4">
               <h2 className="mb-3 text-xs font-semibold uppercase tracking-[0.16em] text-zinc-400">Suggested</h2>
-              {communityLoading ? <p className="text-xs text-zinc-500">Finding people...</p> : suggestions.length ? (
+              {communityLoading ? <p className="text-xs text-zinc-500">Finding people...</p> : suggestions.filter((person) => !summaries.some((summary) => summary.conversation_type !== "group" && (summary.participant_one === person.id || summary.participant_two === person.id))).length ? (
                 <div className="space-y-3">
-                  {suggestions.map((person) => (
+                  {suggestions.filter((person) => !summaries.some((summary) => summary.conversation_type !== "group" && (summary.participant_one === person.id || summary.participant_two === person.id))).map((person) => (
                     <article key={person.id} className="flex items-center gap-3">
                       <Avatar person={person} />
                       <div className="min-w-0 flex-1">
@@ -924,14 +1420,49 @@ export default function InboxPage() {
       </aside>
 
       <section className={`min-w-0 flex-1 flex-col bg-[#09061a] ${selectedConversationId ? "flex" : "hidden sm:flex"}`}>
-        {selectedConversationId && otherPerson ? (
+        {selectedConversationId && (selectedIsGroup || otherPerson) ? (
           <>
             <header className="flex h-[72px] shrink-0 items-center gap-3 border-b border-white/10 px-4">
               <button onClick={() => setSelectedConversationId(null)} aria-label="Back to inbox" className="flex h-10 w-10 items-center justify-center rounded-full text-zinc-300 hover:bg-white/10"><ArrowLeft className="h-5 w-5" /></button>
-              <Link href={`/${otherPerson.username}`} className="flex min-w-0 flex-1 items-center gap-3">
-                <Avatar person={otherPerson} />
-                <span className="min-w-0"><span className="block truncate text-sm font-semibold text-white">{otherPerson.name || otherPerson.username}</span><span className="block truncate text-xs text-zinc-500">@{otherPerson.username}</span></span>
-              </Link>
+              {selectedIsGroup ? (
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  {selectedSummary?.group_photo_url ? (
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full bg-violet-500/20">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={selectedSummary.group_photo_url} alt="" className="h-full w-full object-cover" />
+                    </span>
+                  ) : <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-violet-500/20 text-violet-200"><Users className="h-5 w-5" /></span>}
+                  <span className="min-w-0"><span className="block truncate text-sm font-semibold text-white">{selectedChatTitle}</span><span className="block truncate text-xs text-zinc-500">{selectedSummary?.member_count ?? selectedGroupMembers.length + 1} members</span></span>
+                </div>
+              ) : (
+                <Link href={`/${otherPerson!.username}`} className="flex min-w-0 flex-1 items-center gap-3">
+                  <Avatar person={otherPerson!} />
+                  <span className="min-w-0"><span className="block truncate text-sm font-semibold text-white">{otherPerson!.name || otherPerson!.username}</span><span className="block truncate text-xs text-zinc-500">@{otherPerson!.username}</span></span>
+                </Link>
+              )}
+              {selectedIsGroup ? (
+                <button type="button" onClick={() => setGroupManagementOpen(true)} aria-label="Manage group members" title="Group members" className="flex h-11 w-11 items-center justify-center rounded-full text-zinc-300 hover:bg-white/10"><Users className="h-5 w-5" /></button>
+              ) : null}
+              <button
+                type="button"
+                disabled
+                aria-label="Voice and video calls coming soon"
+                title="Calls coming soon: authenticated signalling and TURN are not configured."
+                className="flex h-11 items-center justify-center gap-1 rounded-full px-2 text-zinc-500 disabled:cursor-not-allowed"
+              >
+                <Phone className="h-4 w-4" /><span className="text-[10px]">Soon</span>
+              </button>
+              {!selectedIsGroup ? (
+                <button
+                  type="button"
+                  onClick={() => void toggleBlockedPeer()}
+                  aria-label={blockedPeer ? "Unblock this user" : "Block this user"}
+                  title={blockedPeer ? "Unblock user" : "Block user"}
+                  className="flex h-11 w-11 items-center justify-center rounded-full text-zinc-300 hover:bg-white/10"
+                >
+                  <Ban className="h-5 w-5" />
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={() => void exportConversation()}
@@ -945,41 +1476,96 @@ export default function InboxPage() {
             </header>
 
             {error ? <p role="alert" className="mx-4 mt-3 rounded-xl border border-pink-400/20 bg-pink-400/10 p-3 text-sm text-pink-100">{error}</p> : null}
+            {selectedIsGroup && selectedGroupMembers.length ? (
+              <div className="flex shrink-0 gap-2 overflow-x-auto border-b border-white/[0.06] px-4 py-2">
+                {selectedGroupMembers.map((member) => (
+                  <span key={member.id} className="flex shrink-0 items-center gap-1.5 rounded-full bg-white/[0.04] px-2 py-1 text-[10px] text-zinc-300">
+                    <Avatar person={member} />
+                    {member.name || `@${member.username}`}
+                  </span>
+                ))}
+              </div>
+            ) : null}
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-5">
-              {messages.map((message) => {
+              {messages.map((message, index) => {
                 const own = message.sender_id === userId;
-                const imageSrc = localMediaUrls[message.id] ?? message.image_url;
-                const voiceSrc = localMediaUrls[message.id] ?? message.voice_url;
+                const localSrc = localMediaUrls[message.id];
+                const mimeType = localMediaTypes[message.id] ?? "";
+                const remoteType = message.voice_url ? "audio"
+                  : message.video_url ? "video"
+                    : message.image_url ? "image"
+                      : null;
+                const mediaType = mimeType.startsWith("audio/") ? "audio"
+                  : mimeType.startsWith("video/") ? "video"
+                    : mimeType.startsWith("image/") ? "image"
+                      : remoteType;
+                const mediaSrc = localSrc ?? message.voice_url ?? message.video_url ?? message.image_url;
+                const imageSrc = mediaType === "image" ? mediaSrc : null;
+                const videoSrc = mediaType === "video" ? mediaSrc : null;
+                const voiceSrc = mediaType === "audio" ? mediaSrc : null;
                 const sticker = stickerOf(message.body);
+                const priorMessage = messages[index - 1];
+                const showDate = !priorMessage
+                  || new Date(priorMessage.created_at).toDateString() !== new Date(message.created_at).toDateString();
+                const replyTarget = message.reply_to_message_id
+                  ? messages.find((candidate) => candidate.id === message.reply_to_message_id)
+                  : null;
+                const replyAuthor = replyTarget?.sender_id === userId
+                  ? "You"
+                  : replyTarget ? people[replyTarget.sender_id]?.name || people[replyTarget.sender_id]?.username || "Member" : "Earlier message";
+                const replyText = replyTarget?.body
+                  || (replyTarget?.voice_url ? "Voice message" : replyTarget?.video_url ? "Video" : replyTarget?.image_url ? "Photo" : "Earlier message");
+                const messageAuthor = own ? "you" : people[message.sender_id]?.name || people[message.sender_id]?.username || "member";
                 return (
-                  <div key={message.id} className={`mb-3 flex ${own ? "justify-end" : "justify-start"}`}>
-                    <div className={`max-w-[82%] rounded-3xl px-4 py-2.5 ${own ? "rounded-br-lg bg-violet-600 text-white" : "rounded-bl-lg border border-white/10 bg-zinc-900 text-zinc-100"}`}>
-                      {imageSrc ? (
-                        <a href={imageSrc} target="_blank" rel="noreferrer">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={imageSrc} alt="Shared image" className="mb-2 max-h-72 max-w-full rounded-2xl object-cover" />
-                        </a>
-                      ) : null}
-                      {sticker && !imageSrc && !voiceSrc ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={sticker.src} alt={sticker.label} className="h-28 w-28" />
-                      ) : null}
-                      {voiceSrc ? <audio controls preload="metadata" src={voiceSrc} className="mb-2 max-w-full" aria-label="Voice message" /> : null}
-                      {message.body && !sticker && !(voiceSrc && message.body === "Voice message") && !(imageSrc && message.body === "Photo")
-                        ? <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{message.body}</p>
-                        : null}
-                      <p className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${own ? "text-violet-100/70" : "text-zinc-500"}`}>
-                        <time dateTime={message.created_at}>{formatMessageTime(message.created_at)}</time>
-                        {own ? readMessageIds.has(message.id)
-                          ? <CheckCheck aria-label="Read" className="h-3.5 w-3.5 text-sky-200" />
-                          : <Check aria-label="Sent" className="h-3.5 w-3.5" />
+                  <div key={message.id}>
+                    {showDate ? <p className="mb-4 mt-2 text-center text-[11px] text-zinc-500">{new Date(message.created_at).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric", year: "numeric" })}</p> : null}
+                    <div className={`mb-3 flex ${own ? "justify-end" : "justify-start"}`}>
+                      <div className={`max-w-[82%] rounded-3xl px-4 py-2.5 ${own ? "rounded-br-lg bg-violet-600 text-white" : "rounded-bl-lg border border-white/10 bg-zinc-900 text-zinc-100"}`}>
+                        {replyTarget || message.reply_to_message_id ? (
+                          <div className="mb-2 rounded-xl border-l-2 border-white/40 bg-black/10 px-2 py-1 text-[11px]">
+                            <span className="block font-semibold">{replyAuthor}</span>
+                            <span className="block max-w-60 truncate text-white/75">{replyText}</span>
+                          </div>
+                        ) : null}
+                        {imageSrc ? (
+                          <button type="button" onClick={() => setMediaViewer({ src: imageSrc, type: "image", label: `Image shared by ${messageAuthor}` })} className="block">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img src={imageSrc} alt={`Image shared by ${messageAuthor}`} className="mb-2 max-h-72 max-w-full rounded-2xl object-cover" />
+                          </button>
+                        ) : null}
+                        {videoSrc ? (
+                          <div className="relative mb-2">
+                            <video src={videoSrc} controls playsInline preload="metadata" className="max-h-72 max-w-full rounded-2xl" aria-label={`Video shared by ${messageAuthor}`} />
+                            <button type="button" onClick={() => setMediaViewer({ src: videoSrc, type: "video", label: `Video shared by ${messageAuthor}` })} className="mt-1 min-h-11 rounded-full bg-black/30 px-3 text-xs text-white hover:bg-black/50">Open full-screen</button>
+                          </div>
+                        ) : null}
+                        {sticker && !imageSrc && !videoSrc && !voiceSrc ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={sticker.src} alt={sticker.label} className="h-28 w-28" />
+                        ) : null}
+                        {voiceSrc ? <VoiceMessagePlayer key={voiceSrc} src={voiceSrc} /> : null}
+                        {message.body && !sticker && !(voiceSrc && message.body === "Voice message") && !(videoSrc && message.body === "Video") && !(imageSrc && message.body === "Photo")
+                          ? <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{message.body}</p>
                           : null}
-                      </p>
+                        <p className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${own ? "text-violet-100/70" : "text-zinc-500"}`}>
+                          <time dateTime={message.created_at}>{formatMessageTime(message.created_at)}</time>
+                          {own ? readMessageIds.has(message.id)
+                            ? <CheckCheck aria-label="Read" className="h-3.5 w-3.5 text-sky-200" />
+                            : <Check aria-label="Sent" className="h-3.5 w-3.5" />
+                            : null}
+                        </p>
+                        <div className="mt-1 flex justify-end gap-1 border-t border-white/10 pt-1">
+                          <button type="button" disabled={message.id.startsWith("pending:")} onClick={() => { sendRequestRef.current = null; setReplyingTo(message); }} aria-label="Reply to message" title="Reply" className="flex h-11 w-11 items-center justify-center rounded-full text-white/70 hover:bg-white/10 disabled:opacity-40"><CornerUpLeft className="h-3.5 w-3.5" /></button>
+                          <button type="button" disabled={message.id.startsWith("pending:")} onClick={() => void copyMessage(message)} aria-label="Copy message text" title="Copy" className="flex h-11 w-11 items-center justify-center rounded-full text-white/70 hover:bg-white/10 disabled:opacity-40"><Copy className="h-3.5 w-3.5" /></button>
+                          <button type="button" disabled={message.id.startsWith("pending:")} onClick={() => setForwardingMessage(message)} aria-label="Forward message" title="Forward" className="flex h-11 w-11 items-center justify-center rounded-full text-white/70 hover:bg-white/10 disabled:opacity-40"><Forward className="h-3.5 w-3.5" /></button>
+                          {!own ? <button type="button" disabled={message.id.startsWith("pending:")} onClick={() => void reportMessage(message)} aria-label="Report message" title="Report" className="flex h-11 w-11 items-center justify-center rounded-full text-white/70 hover:bg-white/10 disabled:opacity-40"><Flag className="h-3.5 w-3.5" /></button> : null}
+                        </div>
+                      </div>
                     </div>
                   </div>
                 );
               })}
-              {!messages.length ? <p className="m-auto max-w-xs text-center text-sm leading-relaxed text-zinc-500">Say hello to {otherPerson.name || otherPerson.username} and start your conversation.</p> : null}
+              {!messages.length ? <p className="m-auto max-w-xs text-center text-sm leading-relaxed text-zinc-500">Say hello to {selectedChatTitle} and start your conversation.</p> : null}
               {peerTyping ? (
   <div className="flex justify-start" role="status" aria-label="Typing">
     <span className="inline-flex items-center gap-1 rounded-2xl bg-white/10 px-3 py-2.5">
@@ -993,17 +1579,32 @@ export default function InboxPage() {
             </div>
 
             <div className="shrink-0 border-t border-white/10 bg-[#0d0a20] p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+              {sendStage ? <p role="status" aria-live="polite" className="mb-2 text-xs text-violet-200">{sendStage}</p> : null}
+              {blockedByPeer ? <p role="status" className="mb-3 rounded-xl bg-zinc-800 px-3 py-2 text-xs text-zinc-300">You cannot send messages in this conversation because this person blocked you.</p> : null}
+              {blockedPeer ? <p role="status" className="mb-3 rounded-xl bg-zinc-800 px-3 py-2 text-xs text-zinc-300">You blocked this person. Use the block control above to unblock them.</p> : null}
+              {replyingTo ? (
+                <div className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-violet-400/20 bg-violet-500/10 px-3 py-2">
+                  <span className="min-w-0 text-xs text-violet-100"><span className="block font-semibold">Replying to {replyingTo.sender_id === userId ? "your message" : people[replyingTo.sender_id]?.name || "member"}</span><span className="block truncate text-white/65">{replyingTo.body || "Media message"}</span></span>
+                  <button type="button" onClick={() => { sendRequestRef.current = null; setReplyingTo(null); }} aria-label="Cancel reply" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white hover:bg-white/10"><X className="h-4 w-4" /></button>
+                </div>
+              ) : null}
               {imagePreview ? (
                 <div className="relative mb-3 inline-block">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={imagePreview} alt="Image to send" className="h-20 w-20 rounded-xl object-cover" />
-                  <button onClick={() => { setImageFile(null); setImagePreview(null); }} aria-label="Remove attached image" className="absolute -right-2 -top-2 flex h-7 w-7 items-center justify-center rounded-full bg-zinc-800 text-white"><X className="h-4 w-4" /></button>
+                  <button disabled={sending} onClick={() => { sendRequestRef.current = null; setImageFile(null); setImagePreview(null); }} aria-label="Remove attached image" className="absolute -right-2 -top-2 flex h-11 w-11 items-center justify-center rounded-full bg-zinc-800 text-white disabled:opacity-40"><X className="h-4 w-4" /></button>
+                </div>
+              ) : null}
+              {videoPreview ? (
+                <div className="relative mb-3 inline-block">
+                  <video src={videoPreview} controls playsInline className="h-24 max-w-48 rounded-xl object-cover" aria-label="Video to send" />
+                  <button disabled={sending} onClick={() => { sendRequestRef.current = null; setVideoFile(null); setVideoPreview(null); }} aria-label="Remove attached video" className="absolute -right-2 -top-2 flex h-11 w-11 items-center justify-center rounded-full bg-zinc-800 text-white disabled:opacity-40"><X className="h-4 w-4" /></button>
                 </div>
               ) : null}
               {voicePreview ? (
                 <div className="mb-3 flex items-center gap-3 rounded-xl border border-violet-400/20 bg-violet-500/10 p-2">
-                  <audio controls preload="metadata" src={voicePreview} className="min-w-0 flex-1" aria-label="Voice message preview" />
-                  <button type="button" onClick={() => { setVoiceFile(null); setVoicePreview(null); }} aria-label="Remove voice message" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white hover:bg-white/10"><X className="h-4 w-4" /></button>
+                  <VoiceMessagePlayer key={voicePreview} src={voicePreview} />
+                  <button type="button" disabled={sending} onClick={() => { sendRequestRef.current = null; setVoiceFile(null); setVoicePreview(null); }} aria-label="Remove voice message" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white hover:bg-white/10 disabled:opacity-40"><X className="h-4 w-4" /></button>
                 </div>
               ) : null}
               {picker ? (
@@ -1037,11 +1638,11 @@ export default function InboxPage() {
                 </div>
               ) : null}
               <div className="flex items-end gap-2">
-                <label className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/10 text-zinc-300 hover:bg-white/5" aria-label="Attach image">
+                <label className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/10 text-zinc-300 hover:bg-white/5" aria-label="Attach photo or video">
                   <ImagePlus className="h-5 w-5" />
-                  <input type="file" accept="image/*" className="sr-only" disabled={recording || Boolean(voiceFile)} onChange={(event) => { chooseImage(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
+                  <input type="file" accept="image/*,video/mp4,video/webm" className="sr-only" disabled={sending || recording || Boolean(voiceFile) || blockedPeer || blockedByPeer} onChange={(event) => { chooseImage(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
                 </label>
-                <button type="button" onClick={() => setPicker((current) => current ? null : "emoji")} aria-label="Emoji and stickers" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/10 text-zinc-300 hover:bg-white/5"><Smile className="h-5 w-5" /></button>
+                <button type="button" disabled={sending} onClick={() => setPicker((current) => current ? null : "emoji")} aria-label="Emoji and stickers" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/10 text-zinc-300 hover:bg-white/5 disabled:opacity-40"><Smile className="h-5 w-5" /></button>
                 <button
                   type="button"
                   aria-label={recording ? "Release to finish recording" : "Hold to record a voice message"}
@@ -1064,11 +1665,11 @@ export default function InboxPage() {
                     if (event.key === " ") stopRecording();
                   }}
                   onContextMenu={(event) => event.preventDefault()}
-                  disabled={sending || Boolean(voiceFile) || Boolean(imageFile)}
+                  disabled={sending || Boolean(voiceFile) || Boolean(imageFile) || Boolean(videoFile) || blockedPeer || blockedByPeer}
                   className={`flex h-11 w-11 shrink-0 touch-none items-center justify-center rounded-full border ${recording ? "border-pink-300 bg-pink-500 text-white" : "border-white/10 text-zinc-300 hover:bg-white/5"} disabled:opacity-40`}
                 ><Mic className="h-5 w-5" /></button>
-                <textarea ref={draftRef} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} rows={1} maxLength={4000} placeholder="Message..." className="max-h-32 min-h-11 min-w-0 flex-1 resize-y rounded-3xl border border-white/10 bg-zinc-900 px-4 py-3 text-sm text-white outline-none placeholder:text-zinc-500 focus:border-violet-400" />
-                <button onClick={() => void sendMessage()} disabled={sending || recording || (!draft.trim() && !imageFile && !voiceFile)} aria-label="Send message" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-violet-500 text-white transition hover:bg-violet-400 disabled:opacity-40">
+                <textarea ref={draftRef} value={draft} onChange={(event) => { sendRequestRef.current = null; setSendFailed(false); setDraft(event.target.value); }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} rows={1} maxLength={4000} disabled={sending || blockedPeer || blockedByPeer} placeholder={blockedByPeer ? "Messaging is unavailable" : "Message..."} className="max-h-32 min-h-11 min-w-0 flex-1 resize-y rounded-3xl border border-white/10 bg-zinc-900 px-4 py-3 text-sm text-white outline-none placeholder:text-zinc-500 focus:border-violet-400 disabled:opacity-50" />
+                <button onClick={() => void sendMessage()} disabled={sending || recording || blockedPeer || blockedByPeer || (!draft.trim() && !imageFile && !videoFile && !voiceFile)} aria-label={sendFailed ? "Retry sending message" : "Send message"} title={sendFailed ? "Retry sending" : "Send message"} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-violet-500 text-white transition hover:bg-violet-400 disabled:opacity-40">
                   <Send className="h-4 w-4" />
                 </button>
               </div>
@@ -1078,6 +1679,7 @@ export default function InboxPage() {
                   <span className="flex h-6 flex-1 items-center gap-0.5" aria-label="Recording waveform">
                     {waveform.map((height, index) => <span key={index} className="w-1 rounded-full bg-fuchsia-300" style={{ height: `${height}%` }} />)}
                   </span>
+                  <button type="button" onClick={cancelRecording} className="min-h-11 rounded-full px-3 text-xs font-semibold text-pink-200 hover:bg-pink-500/10">Cancel</button>
                   <span className="text-[10px] text-zinc-500">Release to send</span>
                 </div>
               ) : (
@@ -1094,6 +1696,118 @@ export default function InboxPage() {
         )}
       </section>
     </main>
+    {groupDialogOpen ? (
+      <div className="fixed inset-0 z-[250] flex items-end justify-center bg-black/70 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) closeGroupDialog(); }}>
+        <section role="dialog" aria-modal="true" aria-labelledby="create-group-title" className="max-h-[90dvh] w-full overflow-y-auto rounded-t-3xl border border-white/10 bg-[#141028] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-white shadow-2xl sm:max-w-lg sm:rounded-3xl">
+          <header className="mb-4 flex items-center justify-between">
+            <h2 id="create-group-title" className="text-lg font-semibold">Create a group</h2>
+            <button type="button" onClick={closeGroupDialog} aria-label="Close group creation" className="flex h-11 w-11 items-center justify-center rounded-full hover:bg-white/10"><X className="h-5 w-5" /></button>
+          </header>
+          <label className="mb-3 block text-sm font-medium" htmlFor="group-name">Group name</label>
+          <input id="group-name" maxLength={80} value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="Name this group" className={fieldClass} />
+          <div className="my-4 flex items-center gap-3">
+            {groupPhotoPreview ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={groupPhotoPreview} alt="Group photo preview" className="h-14 w-14 rounded-full object-cover" />
+            ) : <span className="flex h-14 w-14 items-center justify-center rounded-full bg-violet-500/20 text-violet-200"><Users className="h-6 w-6" /></span>}
+            <label className="cursor-pointer rounded-full border border-white/15 px-4 py-2 text-sm text-zinc-200 hover:bg-white/10">
+              Optional group photo
+              <input type="file" accept="image/*" className="sr-only" onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (!file) return;
+                if (!file.type.startsWith("image/")) {
+                  setError("Choose an image for the group photo.");
+                  return;
+                }
+                setGroupPhotoFile(file);
+                setGroupPhotoPreview(URL.createObjectURL(file));
+              }} />
+            </label>
+            {groupPhotoPreview ? <button type="button" onClick={() => { setGroupPhotoFile(null); setGroupPhotoPreview(null); }} className="min-h-11 px-2 text-xs text-zinc-400 hover:text-white">Remove</button> : null}
+          </div>
+          <label htmlFor="group-people-search" className="mb-2 block text-sm font-semibold">Find and choose people ({groupMemberIds.length} selected)</label>
+          <input id="group-people-search" value={search} onChange={(event) => updateSearch(event.target.value)} placeholder="Search username" className={fieldClass + " mb-3"} />
+          <div className="max-h-64 overflow-y-auto rounded-2xl border border-white/10">
+            {groupCandidates.length ? groupCandidates.map((person) => {
+              const checked = groupMemberIds.includes(person.id);
+              return (
+                <label key={person.id} className="flex min-h-14 cursor-pointer items-center gap-3 border-b border-white/[0.06] px-3 last:border-0 hover:bg-white/[0.04]">
+                  <input type="checkbox" checked={checked} onChange={() => toggleGroupMember(person.id)} className="h-5 w-5 accent-violet-500" />
+                  <Avatar person={person} />
+                  <span className="min-w-0"><span className="block truncate text-sm font-medium">{person.name || person.username}</span><span className="block truncate text-xs text-zinc-500">@{person.username}</span></span>
+                </label>
+              );
+            }) : <p className="p-4 text-sm text-zinc-500">Find people in the inbox search first, or follow someone to see them here.</p>}
+          </div>
+          <p className="mt-3 text-xs text-zinc-500">Review: {groupName.trim() || "New group"} · {groupMemberIds.length + 1} members including you.</p>
+          <footer className="mt-4 flex justify-end gap-2">
+            <button type="button" onClick={closeGroupDialog} className="min-h-11 rounded-full px-4 text-sm text-zinc-300 hover:bg-white/10">Cancel</button>
+            <button type="button" onClick={() => void createGroupConversation()} disabled={groupCreating || !groupName.trim() || groupMemberIds.length < 2} className="min-h-11 rounded-full bg-violet-500 px-5 text-sm font-semibold text-white hover:bg-violet-400 disabled:opacity-40">{groupCreating ? "Creating…" : "Create group"}</button>
+          </footer>
+        </section>
+      </div>
+    ) : null}
+    {groupManagementOpen && selectedIsGroup ? (
+      <div className="fixed inset-0 z-[250] flex items-end justify-center bg-black/70 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) closeGroupManagement(); }}>
+        <section role="dialog" aria-modal="true" aria-labelledby="group-members-title" className="max-h-[85dvh] w-full overflow-y-auto rounded-t-3xl border border-white/10 bg-[#141028] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-white shadow-2xl sm:max-w-lg sm:rounded-3xl">
+          <header className="mb-4 flex items-center justify-between">
+            <div><h2 id="group-members-title" className="text-lg font-semibold">{selectedChatTitle}</h2><p className="text-xs text-zinc-500">Your role: {selectedGroupRole || "member"}</p></div>
+            <button type="button" onClick={closeGroupManagement} aria-label="Close group members" className="flex h-11 w-11 items-center justify-center rounded-full hover:bg-white/10"><X className="h-5 w-5" /></button>
+          </header>
+          <div className="space-y-2">
+            {selectedGroupMembers.map((member) => (
+              <div key={member.id} className="flex min-h-14 items-center gap-3 rounded-xl bg-white/[0.04] px-3 py-2">
+                <Avatar person={member} />
+                <span className="min-w-0 flex-1 truncate text-sm">{member.name || `@${member.username}`}</span>
+                <span className="text-xs text-zinc-500">{member.role}</span>
+                {selectedGroupRole === "owner" && member.role !== "owner" ? (
+                  <select value={member.role} aria-label={`Role for ${member.name || member.username}`} onChange={(event) => {
+                    const value = event.currentTarget.value;
+                    if (value === "admin" || value === "member") void changeGroupMemberRole(member.id, value);
+                  }} className="min-h-11 rounded-lg border border-white/10 bg-zinc-900 px-2 text-xs text-white">
+                    <option value="member">Member</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                ) : null}
+                {(selectedGroupRole === "owner" || selectedGroupRole === "admin") && member.role !== "owner" ? (
+                  <button type="button" onClick={() => void removeGroupMember(member.id)} aria-label={`Remove ${member.name || member.username}`} className="flex h-11 w-11 items-center justify-center rounded-full text-zinc-300 hover:bg-pink-500/10 hover:text-pink-200"><X className="h-4 w-4" /></button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+          {selectedGroupRole === "admin" || selectedGroupRole === "member" ? (
+            <button type="button" onClick={() => void removeGroupMember(userId ?? "")} className="mt-4 min-h-11 rounded-full border border-pink-300/20 px-4 text-sm text-pink-200 hover:bg-pink-500/10">Leave group</button>
+          ) : <p className="mt-4 text-xs text-zinc-500">Owner role changes and member removals are enforced by the database.</p>}
+        </section>
+      </div>
+    ) : null}
+    {forwardingMessage ? (
+      <div className="fixed inset-0 z-[250] flex items-end justify-center bg-black/70 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) closeForwardDialog(); }}>
+        <section role="dialog" aria-modal="true" aria-labelledby="forward-message-title" className="max-h-[80dvh] w-full overflow-y-auto rounded-t-3xl border border-white/10 bg-[#141028] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-white shadow-2xl sm:max-w-lg sm:rounded-3xl">
+          <header className="mb-4 flex items-center justify-between">
+            <h2 id="forward-message-title" className="text-lg font-semibold">Forward message</h2>
+            <button type="button" onClick={closeForwardDialog} aria-label="Close forward dialog" className="flex h-11 w-11 items-center justify-center rounded-full hover:bg-white/10"><X className="h-5 w-5" /></button>
+          </header>
+          <p className="mb-3 line-clamp-2 text-sm text-zinc-400">{forwardingMessage.body || "Media message"}</p>
+          <div className="space-y-1">
+            {summaries.filter((summary) => summary.conversation_id !== selectedConversationId).map((summary) => {
+              const isGroup = summary.conversation_type === "group";
+              const peerId = summary.participant_one === userId ? summary.participant_two : summary.participant_one;
+              const title = isGroup ? summary.group_name || "Group conversation" : peerId ? people[peerId]?.name || people[peerId]?.username || "Maestra member" : "Conversation";
+              return <button key={summary.conversation_id} type="button" disabled={sending} onClick={() => void forwardMessage(forwardingMessage, summary)} className="flex min-h-14 w-full items-center gap-3 rounded-xl px-2 text-left hover:bg-white/[0.06] disabled:opacity-50">
+                {isGroup ? <span className="flex h-10 w-10 items-center justify-center rounded-full bg-violet-500/20 text-violet-200"><Users className="h-4 w-4" /></span> : <Avatar person={peerId ? people[peerId] : undefined} />}
+                <span className="min-w-0 flex-1 truncate text-sm">{title}</span>
+                <Forward className="h-4 w-4 text-zinc-500" />
+              </button>;
+            })}
+            {!summaries.some((summary) => summary.conversation_id !== selectedConversationId) ? <p className="py-4 text-sm text-zinc-500">No other conversations are available to forward to.</p> : null}
+          </div>
+        </section>
+      </div>
+    ) : null}
+    {mediaViewer ? <ChatMediaViewer src={mediaViewer.src} type={mediaViewer.type} label={mediaViewer.label} onClose={closeMediaViewer} /> : null}
+    </>
   );
 }
 

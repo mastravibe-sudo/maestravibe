@@ -9,8 +9,9 @@ import { requestActivityPush } from "@/lib/notifications/client";
 
 type Person = { id: string; username: string; name: string | null; avatar_url: string | null };
 type Product = { id: string; title: string; price: number; currency: string; image_url: string | null; url: string };
-type Tab = "Discover" | "Following" | "Followers" | "Requests";
-const tabs: Tab[] = ["Discover", "Following", "Followers", "Requests"];
+type Banner = { id: string; title: string; image_url: string; destination: string };
+type Tab = "Discover" | "Following" | "Followers";
+const tabs: Tab[] = ["Discover", "Following", "Followers"];
 const interests = ["Music", "Art", "Travel", "Wellness", "Style", "Technology"];
 const card = "rounded-2xl border border-white/[0.06] bg-[#110f2e]";
 
@@ -35,6 +36,7 @@ export default function DiscoverPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [banners, setBanners] = useState<Banner[]>([]);
 
   const load = useCallback(async () => {
     if (!ready) return;
@@ -60,7 +62,25 @@ export default function DiscoverPage() {
     setLoading(false);
   }, [ready, supabase, userId]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => void load(), 0);
+    return () => window.clearTimeout(timer);
+  }, [load]);
+  useEffect(() => {
+    let active = true;
+    void supabase
+      .from("featured_banners")
+      .select("id,title,image_url,destination")
+      .eq("active", true)
+      .order("sort_order", { ascending: true })
+      .limit(8)
+      .then(({ data }) => {
+        if (active) setBanners(((data ?? []) as Banner[]).filter((banner) =>
+          banner.destination === "/" || (banner.destination.startsWith("/") && !banner.destination.startsWith("//"))
+        ));
+      });
+    return () => { active = false; };
+  }, [supabase]);
   useEffect(() => {
     let active = true;
     void fetch("/api/market/products")
@@ -113,15 +133,26 @@ export default function DiscoverPage() {
 
   return (
     <main className="mx-auto min-h-screen max-w-5xl space-y-6 px-4 py-5 pb-24 text-[#f4f2ff] sm:px-6">
-      <section className="relative overflow-hidden rounded-3xl border border-violet-300/15 bg-linear-to-br from-[#24114b] via-[#151033] to-[#101d46] p-6 sm:p-8">
-        <div className="relative z-10 max-w-xl">
-          <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-violet-200"><Compass className="h-4 w-4" />Explore Maestra Vibe</p>
-          <h1 className="mt-3 text-3xl font-extrabold sm:text-4xl">Find Amazing People</h1>
-          <p className="mt-2 text-sm text-[#c9c4e8]">Discover creators, find your people, and explore fresh ideas.</p>
-          <a href="#suggested" className="mt-5 inline-flex min-h-11 items-center rounded-full bg-linear-to-r from-[#7c3aed] to-[#2563eb] px-5 text-sm font-semibold text-white">Explore people</a>
-        </div>
-        <Users aria-hidden="true" className="absolute -bottom-5 -right-3 h-40 w-40 text-white/5 sm:h-56 sm:w-56" />
-      </section>
+      {banners.length ? (
+        <section aria-label="Featured banners" className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0">
+          {banners.map((banner) => (
+            <Link key={banner.id} href={banner.destination} className="relative aspect-[16/7] w-[88%] shrink-0 snap-start overflow-hidden rounded-2xl border border-violet-300/15 bg-[#151033] sm:w-[70%]">
+              <img src={banner.image_url} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />
+              <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent px-4 pb-4 pt-12 text-base font-bold text-white">{banner.title}</span>
+            </Link>
+          ))}
+        </section>
+      ) : (
+        <section className="relative overflow-hidden rounded-3xl border border-violet-300/15 bg-linear-to-br from-[#24114b] via-[#151033] to-[#101d46] p-6 sm:p-8">
+          <div className="relative z-10 max-w-xl">
+            <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-violet-200"><Compass className="h-4 w-4" />Explore Maestra Vibe</p>
+            <h1 className="mt-3 text-3xl font-extrabold sm:text-4xl">Find Amazing People</h1>
+            <p className="mt-2 text-sm text-[#c9c4e8]">Discover creators, find your people, and explore fresh ideas.</p>
+            <a href="#suggested" className="mt-5 inline-flex min-h-11 items-center rounded-full bg-linear-to-r from-[#7c3aed] to-[#2563eb] px-5 text-sm font-semibold text-white">Explore people</a>
+          </div>
+          <Users aria-hidden="true" className="absolute -bottom-5 -right-3 h-40 w-40 text-white/5 sm:h-56 sm:w-56" />
+        </section>
+      )}
 
       {error ? <p role="alert" className="rounded-xl border border-pink-400/20 bg-pink-400/10 p-3 text-sm text-pink-100">{error}</p> : null}
 
@@ -147,14 +178,20 @@ export default function DiscoverPage() {
           {tabs.map((item) => <button key={item} type="button" role="tab" aria-selected={tab === item} onClick={() => setTab(item)} className={`min-h-10 flex-1 rounded-full px-3 text-xs font-semibold sm:text-sm ${tab === item ? "bg-linear-to-r from-[#7c3aed] to-[#2563eb] text-white" : "text-[#a8a2c9]"}`}>{item}</button>)}
         </div>
         <label className="relative block"><Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#a8a2c9]" /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search people" className="h-11 w-full rounded-xl border border-white/10 bg-[#110f2e] pl-10 pr-3 text-sm outline-none placeholder:text-[#817b9f] focus:border-violet-400" /></label>
-        {tab === "Requests" ? <p className={`${card} p-6 text-center text-sm text-[#a8a2c9]`}>You don&apos;t have any follow requests.</p> : loading ? <p className="py-8 text-center text-sm text-[#a8a2c9]">Loading people...</p> : filteredPeople.length ? <div className="grid gap-2 sm:grid-cols-2">{filteredPeople.map(personCard)}</div> : <p className={`${card} p-6 text-center text-sm text-[#a8a2c9]`}>No people to show yet.</p>}
+        {loading ? (
+          <p className="py-8 text-center text-sm text-[#a8a2c9]">Loading people...</p>
+        ) : filteredPeople.length ? (
+          <div className="grid gap-2 sm:grid-cols-2">{filteredPeople.map(personCard)}</div>
+        ) : (
+          <p className={`${card} p-6 text-center text-sm text-[#a8a2c9]`}>No people to show yet.</p>
+        )}
       </section>
 
       <section className={`${card} overflow-hidden`}>
         <div className="flex items-center justify-between p-4"><div><h2 className="text-lg font-bold">Maestra Market</h2><p className="text-xs text-[#a8a2c9]">Discover products from the community</p></div><Link href="/market" aria-label="Explore Maestra Market" className="flex h-10 w-10 items-center justify-center rounded-full bg-linear-to-r from-[#7c3aed] to-[#2563eb] text-white"><ShoppingBag className="h-5 w-5" /></Link></div>
         {products.length ? <div className="grid grid-cols-2 gap-3 p-3 pt-0 sm:grid-cols-4">{products.map((product) => <a key={product.id} href={product.url} target="_blank" rel="noopener noreferrer" className="overflow-hidden rounded-xl border border-white/[0.06] bg-[#07061a]">
           <div className="aspect-square bg-[#1d1840]">{product.image_url ? <img src={product.image_url} alt="" className="h-full w-full object-cover" /> : null}</div>
-          <div className="flex items-center gap-2 p-2"><span className="min-w-0 flex-1"><span className="block truncate text-xs font-medium">{product.title}</span><span className="mt-1 block text-xs text-violet-200">{product.currency} {product.price}</span></span><ShoppingCart className="h-4 w-4 shrink-0 text-violet-300" /></div>
+          <div className="flex items-center gap-2 p-2"><span className="min-w-0 flex-1"><span className="block line-clamp-2 min-h-8 text-xs font-medium">{product.title}</span><span className="mt-1 block text-xs text-violet-200">{product.currency} {product.price}</span></span><ShoppingCart className="h-4 w-4 shrink-0 text-violet-300" /></div>
         </a>)}</div> : <Link href="/market" className="block px-4 pb-4 text-sm font-semibold text-violet-300">Explore all products →</Link>}
         <Link href="/market" className="block border-t border-white/[0.06] py-3 text-center text-sm font-semibold text-violet-300">Open Market</Link>
       </section>

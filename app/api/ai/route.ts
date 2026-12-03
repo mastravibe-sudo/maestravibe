@@ -7,7 +7,7 @@ const RATE_WINDOW_MS = 60_000;
 const MAX_ACTIVE_USERS = 5_000;
 const rateLimits = new Map<string, { count: number; resetAt: number }>();
 
-type AiTask = "bio" | "caption";
+type AiTask = "bio" | "caption" | "hashtags" | "status" | "alt";
 type AiContext = {
   name?: string;
   bio?: string;
@@ -65,12 +65,12 @@ function parseSuggestions(content: unknown, task: AiTask) {
   try {
     const parsed: unknown = JSON.parse(content);
     if (!parsed || typeof parsed !== "object" || !("suggestions" in parsed) || !Array.isArray(parsed.suggestions)) return null;
-    const maxLength = task === "bio" ? 400 : 500;
+    const maxLength = task === "bio" ? 400 : task === "alt" ? 300 : task === "status" ? 280 : 500;
     const suggestions = parsed.suggestions
       .filter((item): item is string => typeof item === "string")
       .map((item) => item.trim().slice(0, maxLength))
       .filter(Boolean)
-      .slice(0, task === "bio" ? 1 : 3);
+      .slice(0, task === "bio" ? 1 : task === "alt" ? 1 : 3);
     return suggestions.length ? suggestions : null;
   } catch {
     return null;
@@ -123,16 +123,23 @@ export async function POST(request: Request) {
   const requestBody = body as Record<string, unknown>;
   const task = requestBody.task;
   const context = readContext(requestBody.context);
-  if ((task !== "bio" && task !== "caption") || !context) {
+  if (!["bio", "caption", "hashtags", "status", "alt"].includes(task as string) || !context) {
     return Response.json({ error: "Choose a valid AI suggestion type." }, { status: 400 });
   }
+  const aiTask = task as AiTask;
 
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) return Response.json({ error: "AI suggestions are not configured on the server." }, { status: 503 });
 
   const instructions = task === "bio"
     ? "Write one concise, authentic social profile bio. Use only details supplied by the user. Keep it under 400 characters. Return only a JSON object with a suggestions array containing one string."
-    : "Write three distinct, natural social post caption suggestions. Use only details supplied by the user. Keep each under 500 characters. Return only a JSON object with a suggestions array containing three strings.";
+    : task === "hashtags"
+      ? "Return three groups of hashtags relevant to the supplied public post details. Keep each suggestion under 500 characters. Return only a JSON object with a suggestions array containing three strings."
+      : task === "status"
+        ? "Write three concise 24-hour status ideas using only supplied public context. Keep each under 280 characters. Return only a JSON object with a suggestions array containing three strings."
+        : task === "alt"
+          ? "Write one concise accessibility alt-text description using only supplied public context. Never infer private or sensitive facts. Keep it under 300 characters. Return only a JSON object with a suggestions array containing one string."
+          : "Write three distinct, natural social post caption suggestions. Use only details supplied by the user. Keep each under 500 characters. Return only a JSON object with a suggestions array containing three strings.";
 
   let groqResponse: Response;
   try {
@@ -145,7 +152,7 @@ export async function POST(request: Request) {
       body: JSON.stringify({
         model: "llama-3.3-70b-versatile",
         temperature: 0.7,
-        max_tokens: task === "bio" ? 180 : 500,
+        max_tokens: task === "bio" || task === "alt" ? 180 : 500,
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: instructions },
@@ -177,7 +184,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "AI returned an invalid response. Please try again." }, { status: 502 });
   }
 
-  const suggestions = parseSuggestions(firstChoice.message.content, task);
+  const suggestions = parseSuggestions(firstChoice.message.content, aiTask);
   if (!suggestions) return Response.json({ error: "AI returned no usable suggestions. Please try again." }, { status: 502 });
   return Response.json({ suggestions });
 }

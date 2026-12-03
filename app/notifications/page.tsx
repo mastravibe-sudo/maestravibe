@@ -8,14 +8,15 @@ import { createClient } from "@/lib/supabase/client";
 import { useCurrentUser } from "@/components/CurrentUserContext";
 import { subscribeWithRecovery } from "@/lib/supabase/realtime";
 import { requestActivityPush } from "@/lib/notifications/client";
+import { SharedEmpty, SharedError, SharedSkeleton } from "@/components/SharedStates";
 
 type Notification = { id: string; type: "follow" | "vibe" | "comment" | "profile_view" | "message" | "status"; actor_id: string | null; post_id: string | null; status_id: string | null; message_id: string | null; created_at: string; read_at: string | null };
 type Person = { id: string; username: string; name: string | null; avatar_url: string | null };
 type PostMedia = { id: string; image_url: string | null; media: Array<{ type?: string; url?: string }> | null };
-type Filter = "All" | "Mentions" | "Follows" | "Likes";
+type Filter = "All" | "Mentions" | "Follows" | "Likes" | "Comments" | "Messages" | "Status" | "System";
 
 const timeLabel = (value: string) => new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
-const filters: Filter[] = ["All", "Mentions", "Follows", "Likes"];
+const filters: Filter[] = ["All", "Mentions", "Follows", "Likes", "Comments", "Messages", "Status"];
 
 export default function NotificationsPage() {
   const [supabase] = useState(() => createClient());
@@ -31,6 +32,8 @@ export default function NotificationsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [realtimeDisconnected, setRealtimeDisconnected] = useState(false);
+  const [olderLoading, setOlderLoading] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
 
   const load = useCallback(async () => {
     if (!currentUser.ready) return;
@@ -42,17 +45,29 @@ export default function NotificationsPage() {
       return;
     }
 
+    let timedOut = false;
+    const timeout = window.setTimeout(() => {
+      timedOut = true;
+      setLoading(false);
+      setError("Notifications took too long to load. Please retry.");
+    }, 12_000);
     const notificationResult = await supabase
       .from("notifications")
       .select("id,type,actor_id,post_id,status_id,message_id,created_at,read_at")
       .eq("recipient_id", userId)
       .order("created_at", { ascending: false })
-      .limit(60);
+      .limit(30);
+    window.clearTimeout(timeout);
+    if (timedOut) return;
     const { data, error: queryError } = notificationResult;
     if (queryError) {
       setError(queryError.message);
       setItems([]);
-    } else setItems((data ?? []) as Notification[]);
+    } else {
+      const next = (data ?? []) as Notification[];
+      setItems(next);
+      setHasMore(next.length === 30);
+    }
     const rows = (data ?? []) as Notification[];
     const actorIds = [...new Set(rows.flatMap((item) => item.actor_id ? [item.actor_id] : []))];
     if (actorIds.length) {
@@ -155,6 +170,9 @@ export default function NotificationsPage() {
   const visibleItems = items.filter((item) => {
     if (filter === "Follows") return item.type === "follow";
     if (filter === "Likes") return item.type === "vibe";
+    if (filter === "Comments") return item.type === "comment";
+    if (filter === "Messages") return item.type === "message";
+    if (filter === "Status") return item.type === "status";
     if (filter === "Mentions") return item.type === "comment" && !!item.post_id && !!item.actor_id && mentionKeys.includes(`${item.actor_id}:${item.post_id}`);
     return true;
   });
@@ -225,6 +243,29 @@ export default function NotificationsPage() {
     if (pushError) setError(pushError);
   };
 
+  const loadMore = async () => {
+    if (!userId || olderLoading || !hasMore || !items.length) return;
+    setOlderLoading(true);
+    const oldest = items[items.length - 1].created_at;
+    const { data, error: queryError } = await supabase
+      .from("notifications")
+      .select("id,type,actor_id,post_id,status_id,message_id,created_at,read_at")
+      .eq("recipient_id", userId)
+      .lt("created_at", oldest)
+      .order("created_at", { ascending: false })
+      .limit(30);
+    if (queryError) setError(queryError.message);
+    else {
+      const next = (data ?? []) as Notification[];
+      setItems((current) => {
+        const ids = new Set(current.map((item) => item.id));
+        return [...current, ...next.filter((item) => !ids.has(item.id))];
+      });
+      setHasMore(next.length === 30);
+    }
+    setOlderLoading(false);
+  };
+
   return (
     <main className="mx-auto min-h-screen max-w-4xl bg-[#07061a] px-4 py-8 pb-24 text-zinc-100 md:px-8">
       <header className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-5">
@@ -236,16 +277,21 @@ export default function NotificationsPage() {
       </header>
 
       {!userId && !loading ? <Link href="/login" className="block border border-white/10 bg-zinc-900 p-5 text-center text-sm text-zinc-300">Log in to view notifications</Link> : null}
-      {error ? <p role="alert" className="mb-4 border border-amber-400/20 bg-amber-950/30 p-3 text-sm text-amber-100">{needsMigration ? "Run the notification and inbox SQL migrations to enable updates." : error}</p> : null}
+      {error ? <div className="mb-4"><SharedError title={needsMigration ? "Notifications database update needed." : "Could not load notifications."} detail={needsMigration ? "Run the notification and inbox SQL migrations to enable updates." : error} onRetry={() => void load()} /></div> : null}
       {realtimeDisconnected ? <p role="status" className="mb-4 rounded-lg bg-violet-500/10 px-3 py-2 text-xs text-violet-200">Reconnecting to notifications…</p> : null}
       <div className="mb-5 flex gap-2 overflow-x-auto" role="tablist" aria-label="Notification filters">
         {filters.map((item) => <button key={item} type="button" role="tab" aria-selected={filter === item} onClick={() => setFilter(item)} className={`min-h-10 shrink-0 rounded-full px-4 text-sm font-medium ${filter === item ? "bg-linear-to-r from-[#7c3aed] to-[#2563eb] text-white" : "border border-white/10 bg-[#110f2e] text-[#c9c4e8]"}`}>{item}</button>)}
       </div>
-      {loading ? <p className="py-12 text-center text-sm text-zinc-500">Loading notifications...</p> : userId ? (
+      {loading ? <SharedSkeleton rows={6} /> : userId ? (
         <div className="space-y-7">
           {visibleItems.length ? <div className="space-y-7">{renderGroup("Today", todayItems)}{renderGroup("Yesterday", yesterdayItems)}{renderGroup("Earlier", earlierItems)}</div> : null}
 
-          {!visibleItems.length && !error ? <p className="py-16 text-center text-sm text-zinc-500">You’re all caught up. New follows, messages, post activity, and status updates will show here.</p> : null}
+          {!visibleItems.length && !error ? <SharedEmpty title="You’re all caught up" detail="New follows, messages, post activity, and status updates will show here." /> : null}
+          {hasMore && visibleItems.length ? (
+            <button type="button" disabled={olderLoading} onClick={() => void loadMore()} className="mx-auto flex min-h-11 rounded-full border border-white/10 px-5 text-sm text-zinc-300 hover:bg-white/5 disabled:opacity-50">
+              {olderLoading ? "Loading..." : "Load more"}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </main>

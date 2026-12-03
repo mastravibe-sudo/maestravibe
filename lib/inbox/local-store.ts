@@ -5,6 +5,9 @@ export type CachedMessage = {
   body: string;
   image_url: string | null;
   voice_url: string | null;
+  video_url?: string | null;
+  reply_to_message_id?: string | null;
+  client_request_id?: string | null;
   created_at: string;
 };
 

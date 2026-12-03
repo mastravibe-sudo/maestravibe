@@ -1,7 +1,7 @@
 // path: maestra-vibe/app/api/upload/route.ts  (poori file replace karo)
 // Logged-in user ki photo/video R2 mein rakhta hai. Size aur file ki asli pehchan server par check hoti hai.
 import { createClient } from "@/lib/supabase/server";
-import { publicUrl, uploadObject } from "@/lib/r2";
+import { chatMediaReference, publicUrl, uploadObject } from "@/lib/r2";
 
 const LIMITS = {
   profile: 100 * 1024,
@@ -11,8 +11,11 @@ const LIMITS = {
   post: 150 * 1024,
   video: 2.5 * 1024 * 1024,
   statusImage: 150 * 1024,
+  statusVideo: 4 * 1024 * 1024,
   statusMusic: 10 * 1024 * 1024,
   chatImage: 150 * 1024,
+  chatGroupImage: 150 * 1024,
+  chatVideo: 2.5 * 1024 * 1024,
   chatVoice: 1024 * 1024,
 };
 const at = (b: Uint8Array, offset: number, sig: number[]) => sig.every((v, i) => b[offset + i] === v);
@@ -93,10 +96,13 @@ export async function POST(req: Request) {
   const isProfileBackgroundVideo = purpose === "profile-background-video";
   const isProfileBackgroundImage = purpose === "profile-background-image";
   const isStatusImage = purpose === "status-image";
+  const isStatusVideo = purpose === "status-video";
   const isStatusMusic = purpose === "status-music";
   const isChatImage = purpose === "chat-image";
+  const isChatGroupImage = purpose === "chat-group-image";
+  const isChatVideo = purpose === "chat-video";
   const isChatVoice = purpose === "chat-voice";
-  if (!isProfile && !isPostImage && !isPostVideo && !isProfileBackgroundVideo && !isProfileBackgroundImage && !isStatusImage && !isStatusMusic && !isChatImage && !isChatVoice) {
+  if (!isProfile && !isPostImage && !isPostVideo && !isProfileBackgroundVideo && !isProfileBackgroundImage && !isStatusImage && !isStatusVideo && !isStatusMusic && !isChatImage && !isChatGroupImage && !isChatVideo && !isChatVoice) {
     return Response.json({ error: "Invalid upload purpose." }, { status: 400 });
   }
 
@@ -106,13 +112,18 @@ export async function POST(req: Request) {
       : isPostVideo ? LIMITS.video
       : isProfileBackgroundImage ? LIMITS.profileBackground
         : isStatusImage ? LIMITS.statusImage
+          : isStatusVideo ? LIMITS.statusVideo
           : isStatusMusic ? LIMITS.statusMusic
             : isChatImage ? LIMITS.chatImage
-              : LIMITS.chatVoice;
+            : isChatGroupImage ? LIMITS.chatGroupImage
+              : isChatVideo ? LIMITS.chatVideo
+                : LIMITS.chatVoice;
   if (file.size === 0 || file.size > max) {
     const label = isProfileBackgroundVideo ? "Background videos must be 4 MB or less."
       : isPostVideo ? "Videos must be 30 seconds and 2.5 MB or less."
+      : isStatusVideo ? "Status videos must be 4 MB or less."
       : isStatusMusic ? "Status music must be an MP3 file of 10 MB or less."
+        : isChatVideo ? "Chat videos must be 2.5 MB or less."
         : isChatVoice ? "Voice messages must be 2 minutes and 1 MB or less."
           : `Images must be ${Math.round(max / 1024)} KB or less.`;
     return Response.json({ error: label }, { status: 413 });
@@ -130,7 +141,7 @@ export async function POST(req: Request) {
     if (duration === null) return Response.json({ error: "Could not read the MP3 duration." }, { status: 400 });
     if (duration > 30) return Response.json({ error: "Status music clips must be 30 seconds or shorter." }, { status: 413 });
     [ext, contentType] = ["mp3", "audio/mpeg"];
-  } else if (isPostVideo || isProfileBackgroundVideo) {
+  } else if (isPostVideo || isProfileBackgroundVideo || isStatusVideo || isChatVideo) {
     if (isMp4(bytes)) [ext, contentType] = ["mp4", "video/mp4"];
     else if (isWebm(bytes)) [ext, contentType] = ["webm", "video/webm"];
     else return Response.json({ error: "Only MP4 or WebM videos are allowed." }, { status: 400 });
@@ -148,12 +159,17 @@ export async function POST(req: Request) {
       ? `profiles/${user.id}/background/${crypto.randomUUID()}.${ext}`
       : isProfileBackgroundImage
         ? `profiles/${user.id}/background/${crypto.randomUUID()}.${ext}`
-      : isChatImage || isChatVoice
+      : isStatusVideo
+        ? `statuses/${user.id}/${crypto.randomUUID()}.${ext}`
+      : isChatImage || isChatVideo || isChatVoice
         ? `chat-media/${user.id}/${crypto.randomUUID()}.${ext}`
+      : isChatGroupImage
+        ? `chat-media/${user.id}/groups/${crypto.randomUUID()}.${ext}`
         : `posts/${user.id}/${crypto.randomUUID()}.${ext}`;
   try {
     await uploadObject(key, contentType, bytes);
-    return Response.json({ publicUrl: publicUrl(key) });
+    const url = isChatImage || isChatVideo || isChatVoice ? chatMediaReference(key) : publicUrl(key);
+    return Response.json({ publicUrl: url });
   } catch {
     return Response.json({ error: "Could not store the file. Check the R2 server configuration." }, { status: 502 });
   }

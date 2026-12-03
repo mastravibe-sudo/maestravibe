@@ -24,7 +24,11 @@ type Props = {
   onSave: () => void;
   onRepost: () => void;
   onShare: () => void;
-  onComment: (body: string) => void;
+  onComment?: (body: string, parentId?: string) => void | Promise<void>;
+  onLikeComment?: (commentId: string, liked: boolean) => Promise<void>;
+  onPinComment?: (commentId: string, pinned: boolean) => Promise<void>;
+  onReportComment?: (commentId: string, reason: string) => Promise<void>;
+  onBlockUser?: (userId: string) => Promise<void>;
   onReport: (reason: string) => void;
   onHide: () => void;
   onToggleComments: () => void;
@@ -36,7 +40,7 @@ const menuItem = "flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 t
 const subscribeNoop = () => () => undefined;
 
 function PostViewer({
-  row, me, initialCommentsOpen = false, likeOverride, likePop = false, onClose, onReact, onSave, onRepost, onShare, onComment, onReport, onHide, onToggleComments, onDelete,
+  row, me, initialCommentsOpen = false, likeOverride, likePop = false, onClose, onReact, onSave, onRepost, onShare, onComment, onLikeComment, onPinComment, onReportComment, onBlockUser, onReport, onHide, onToggleComments, onDelete,
 }: Props) {
   useOverlayHistory(onClose);
   // The viewer is rendered on document.body so no ancestor stacking context
@@ -192,7 +196,7 @@ function PostViewer({
         </div>
       </div>
 
-      {commentsOpen ? <CommentsSheet row={row} me={me} onClose={closeComments} onComment={onComment} /> : null}
+      {commentsOpen ? <CommentsSheet row={row} me={me} onClose={closeComments} onComment={onComment ?? (async () => undefined)} onLikeComment={onLikeComment} onPinComment={onPinComment} onReportComment={onReportComment} onBlockUser={onBlockUser} /> : null}
     </div>,
     document.body,
   );

@@ -33,10 +33,12 @@ export function useTypingIndicator({
     if (!conversationId || !userId) return;
     const live: { channel: TypingChannel | null; hideTimer: number | undefined } = { channel: null, hideTimer: undefined };
     const startTimer = window.setTimeout(() => {
-      const channel = supabase.channel("typing:" + conversationId, { config: { broadcast: { self: false } } });
+      const channel = supabase.channel("typing:" + conversationId, {
+        config: { private: true, broadcast: { self: false } },
+      });
       channel.on("broadcast", { event: "typing" }, (message) => {
-        const payload = message.payload as { userId?: string; typing?: boolean } | undefined;
-        if (!payload || payload.userId === userId) return;
+        const payload = message.payload as { typing?: boolean } | undefined;
+        if (!payload) return;
         window.clearTimeout(live.hideTimer);
         if (payload.typing === false) {
           setTypingIn(null);
@@ -63,7 +65,7 @@ export function useTypingIndicator({
     const channel = channelRef.current;
     if (!channel || !userId) return;
     const send = (typing: boolean) => {
-      void channel.send({ type: "broadcast", event: "typing", payload: { userId, typing } });
+      void channel.send({ type: "broadcast", event: "typing", payload: { typing } });
     };
     if (draft.trim().length === 0) {
       if (typingSentRef.current) {

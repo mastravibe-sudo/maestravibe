@@ -73,10 +73,10 @@ export default function GetAppButton() {
         type="button"
         onClick={() => void install()}
         disabled={isInstalled}
-        className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-500 disabled:cursor-default disabled:bg-emerald-600"
+        className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-500 disabled:cursor-default disabled:bg-emerald-600"
       >
         <span aria-hidden="true">{isInstalled ? "✓" : "↓"}</span>
-        {isInstalled ? "App installed" : "Get app"}
+        {isInstalled ? "App installed" : "Install App"}
       </button>
 
       {showHelp ? (

@@ -1,7 +1,7 @@
 // path: maestra-vibe/components/PostComposer.tsx  (NEW file)
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Globe2, ImagePlus, MapPin, Scissors, Smile, Sparkles, Type, Video, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { generateAiSuggestions } from "@/lib/ai/generate";
@@ -10,6 +10,8 @@ import { EMOJIS } from "@/lib/stickers";
 import { typeMeta } from "@/components/postMeta";
 import type { Media } from "@/components/postUtils";
 import type { PostType } from "@/lib/posts";
+import { useOverlayHistory } from "@/lib/useOverlayHistory";
+import { deletePostDraft, loadPostDraft, savePostDraft } from "@/lib/drafts";
 
 const FILTERS = [
   { id: "none", name: "Original", css: "none" },
@@ -102,9 +104,9 @@ const videoBps = Math.max(180_000, targetTotalBps - audioBps);
 
     // Use lower resolution when the available bitrate is limited.
     const shortEdge =
-      videoBps >= 1_000_000 ? 720 :
-      videoBps >= 700_000 ? 480 :
-      360;
+      videoBps >= 1_000_000 ? 750 :
+      videoBps >= 700_000 ? 750 :
+      750;
 
     const scale = Math.min(
       1,
@@ -279,14 +281,44 @@ stream = canvas.captureStream(20);
 }
 
 
-async function upload(blob: Blob, purpose: "post" | "post-video", name: string) {
+async function upload(
+  blob: Blob,
+  purpose: "post" | "post-video",
+  name: string,
+  onProgress: (value: number) => void,
+  signal: AbortSignal,
+) {
   const form = new FormData();
   form.append("purpose", purpose);
   form.append("file", blob, name);
-  const r = await fetch("/api/upload", { method: "POST", body: form });
-  const out = (await r.json()) as { publicUrl?: string; error?: string };
-  if (!r.ok || !out.publicUrl) throw new Error(out.error ?? "Upload failed.");
-  return out.publicUrl;
+  return new Promise<string>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
+    };
+    xhr.onload = () => {
+      signal.removeEventListener("abort", abort);
+      try {
+        const out = JSON.parse(xhr.responseText) as { publicUrl?: string; error?: string };
+        if (xhr.status >= 200 && xhr.status < 300 && out.publicUrl) resolve(out.publicUrl);
+        else reject(new Error(out.error ?? "Upload failed."));
+      } catch {
+        reject(new Error("Upload returned an invalid response."));
+      }
+    };
+    xhr.onerror = () => {
+      signal.removeEventListener("abort", abort);
+      reject(new Error("Upload failed. Check your connection and retry."));
+    };
+    xhr.onabort = () => {
+      signal.removeEventListener("abort", abort);
+      reject(new DOMException("Upload cancelled.", "AbortError"));
+    };
+    xhr.open("POST", "/api/upload");
+    xhr.send(form);
+  });
 }
 
 export default function PostComposer({ me, onClose, onPublished }: { me: string; onClose: () => void; onPublished: () => void }) {
@@ -313,9 +345,39 @@ export default function PostComposer({ me, onClose, onPublished }: { me: string;
   const [status, setStatus] = useState("");
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState("");
+  const [requestId] = useState(() => crypto.randomUUID());
+  const uploadAbort = useRef<AbortController | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
+
+  const dirty = !!file || !!title.trim() || !!body.trim() || !!tagsText.trim() || !!location.trim();
+  const requestClose = useCallback(() => {
+    if (dirty && !window.confirm("You have unsaved changes. Close without publishing?")) return;
+    onClose();
+  }, [dirty, onClose]);
+  useOverlayHistory(requestClose);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty, requestClose]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopImmediatePropagation();
+        requestClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [requestClose]);
 
   const filterCss = FILTERS.find((f) => f.id === filterId)?.css ?? "none";
   const ratio = ASPECTS.find((a) => a.id === aspect)?.r ?? 0;
@@ -323,6 +385,49 @@ export default function PostComposer({ me, onClose, onPublished }: { me: string;
 
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
   useEffect(() => { if (videoRef.current && step === "edit") videoRef.current.currentTime = start; }, [start, step]);
+
+  useEffect(() => {
+    let active = true;
+    void loadPostDraft(requestId).then((draft) => {
+      if (!active || !draft) return;
+      setTitle(draft.title);
+      setBody(draft.body);
+      setTagsText(draft.tagsText);
+      setLocation(draft.location);
+      setType(draft.type as PostType);
+      setCommentPolicy(draft.commentPolicy);
+      setSharePolicy(draft.sharePolicy);
+      if (draft.file && draft.fileName) {
+        const restored = new File([draft.file], draft.fileName, { type: draft.file.type });
+        setFile(restored);
+        setKind(draft.kind ?? null);
+        setPreview(URL.createObjectURL(restored));
+        setStep(draft.kind ? "edit" : "details");
+      }
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [requestId]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const timer = window.setTimeout(() => {
+      void savePostDraft({
+        id: requestId,
+        title,
+        body,
+        tagsText,
+        location,
+        type,
+        commentPolicy,
+        sharePolicy,
+        file: file ?? undefined,
+        fileName: file?.name,
+        kind: kind ?? undefined,
+        updatedAt: Date.now(),
+      }).catch(() => undefined);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [body, commentPolicy, dirty, file, kind, location, requestId, sharePolicy, tagsText, title, type]);
 
   const pick = async (f: File | undefined, want: "image" | "video") => {
     if (!f) return;
@@ -354,7 +459,8 @@ export default function PostComposer({ me, onClose, onPublished }: { me: string;
       if (file && kind === "image") {
         setStatus("Optimising your photo...");
         const blob = await compressImage(await renderImage(file, canFilter ? filterCss : "none", ratio));
-        media = [{ type: "image", url: await upload(blob, "post", "photo.webp"), bytes: blob.size }];
+        uploadAbort.current = new AbortController();
+        media = [{ type: "image", url: await upload(blob, "post", "photo.webp", (value) => setProgress(value), uploadAbort.current.signal), bytes: blob.size }];
       } else if (file && kind === "video") {
         const hasVideoEdits = start > 0 || (canFilter && filterId !== "none");
 
@@ -386,16 +492,21 @@ if (clip.size > MEDIA_LIMITS.videoMaxBytes) {
   );
 }
         setStatus("Uploading...");
-        media = [{ type: "video", url: await upload(clip, "post-video", `clip.${clip.type.includes("mp4") ? "mp4" : "webm"}`), bytes: clip.size, width: vmeta?.width, height: vmeta?.height }];
+        uploadAbort.current = new AbortController();
+        media = [{ type: "video", url: await upload(clip, "post-video", `clip.${clip.type.includes("mp4") ? "mp4" : "webm"}`, (value) => setProgress(value), uploadAbort.current.signal), bytes: clip.size, width: vmeta?.width, height: vmeta?.height }];
       }
       if (!media.length && !body.trim() && !title.trim()) throw new Error("Add a photo, a video or some text first.");
       setStatus("Publishing...");
       const tags = tagsText.split(/[\s,#]+/).map((t) => t.trim().toLowerCase()).filter(Boolean).slice(0, 10);
       const { error: dbError } = await createClient().from("posts").insert({
-        user_id: me, type, title: title.trim() || null, body: body.trim(), tags, location: location.trim() || null, media,
+        user_id: me, request_id: requestId, type, title: title.trim() || null, body: body.trim(), tags, location: location.trim() || null, media,
         image_url: media[0]?.type === "image" ? media[0].url : null, comment_policy: commentPolicy, share_policy: sharePolicy,
       });
-      if (dbError) throw dbError;
+      if (dbError && dbError.code !== "23505") throw dbError;
+      if (dbError?.code === "23505") {
+        setStatus("This post was already published.");
+      }
+      void deletePostDraft(requestId).catch(() => undefined);
       onPublished();
     } catch (e) {
       const m = (e as { message?: string })?.message ?? "Something went wrong.";
@@ -450,7 +561,7 @@ if (clip.size > MEDIA_LIMITS.videoMaxBytes) {
           {step !== "media" ? <button onClick={() => setStep(step === "details" ? (file ? "edit" : "media") : "media")} aria-label="Back" className="rounded-full p-2 hover:bg-white/10"><ArrowLeft className="h-5 w-5" /></button> : null}
           <h2 className="flex-1 text-base font-semibold">{step === "media" ? "Create post" : step === "edit" ? "Edit media" : "New post"}</h2>
           {step === "edit" ? <button onClick={() => setStep("details")} className="rounded-full bg-blue-600 px-4 py-1.5 text-sm font-semibold text-white">Next</button> : null}
-          <button onClick={onClose} aria-label="Close" className="rounded-full p-2 hover:bg-white/10"><X className="h-5 w-5" /></button>
+          <button onClick={requestClose} aria-label="Close" className="flex h-11 w-11 items-center justify-center rounded-full hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300"><X className="h-5 w-5" /></button>
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
@@ -463,6 +574,19 @@ if (clip.size > MEDIA_LIMITS.videoMaxBytes) {
 
           {step === "media" ? (
             <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex min-h-20 cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border border-violet-300/20 bg-violet-500/10 px-3 text-sm font-semibold text-violet-100">
+                  <Video className="h-6 w-6" />Camera
+                  <input type="file" accept="image/*,video/*" capture="environment" className="sr-only" onChange={(event) => {
+                    const selected = event.currentTarget.files?.[0];
+                    if (selected) void pick(selected, selected.type.startsWith("video/") ? "video" : "image");
+                    event.currentTarget.value = "";
+                  }} />
+                </label>
+                <button type="button" onClick={() => imageInputRef.current?.click()} className="flex min-h-20 flex-col items-center justify-center gap-2 rounded-2xl border border-white/10 px-3 text-sm font-semibold text-zinc-200">
+                  <ImagePlus className="h-6 w-6 text-blue-300" />Gallery / Upload
+                </button>
+              </div>
               <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-white/10 p-4 hover:bg-white/5">
                 <ImagePlus className="h-6 w-6 text-blue-400" /><span><span className="block font-medium">Photo</span><span className="text-xs text-zinc-400">Shrunk to under 70 KB automatically</span></span>
                 <input type="file" accept="image/*" className="hidden" onChange={(e) => { void pick(e.target.files?.[0], "image"); e.currentTarget.value = ""; }} />
@@ -512,6 +636,7 @@ if (clip.size > MEDIA_LIMITS.videoMaxBytes) {
 
           {step === "details" ? (
             <div className="space-y-4">
+              <p className="rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-xs text-zinc-400">Draft: saved locally on this device. Local drafts do not sync across devices.</p>
               <button type="button" onClick={() => { imageInputRef.current?.click(); }} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#07061a] text-sm font-semibold text-[#d7d2ef] hover:border-violet-400"><ImagePlus className="h-4 w-4" />Add Media</button>
               <div className="flex flex-wrap gap-2">
                 {(Object.keys(typeMeta) as PostType[]).map((k) => { const { Icon, label } = typeMeta[k]; return (
@@ -550,6 +675,9 @@ if (clip.size > MEDIA_LIMITS.videoMaxBytes) {
         {step === "details" ? (
           <footer className="border-t border-white/10 p-3">
             {busy ? <div className="mb-2"><p className="text-xs text-zinc-400">{status}</p>{kind === "video" ? <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-zinc-800"><div className="h-full bg-blue-500 transition-all" style={{ width: `${Math.round(progress * 100)}%` }} /></div> : null}</div> : null}
+            {busy ? (
+              <button type="button" onClick={() => uploadAbort.current?.abort()} className="mb-2 min-h-11 w-full rounded-xl border border-white/10 text-sm font-semibold text-zinc-300">Cancel upload</button>
+            ) : null}
             <button onClick={() => void publish()} disabled={busy} className="w-full rounded-xl bg-linear-to-r from-[#7c3aed] to-[#2563eb] py-3 font-semibold text-white disabled:opacity-50">{busy ? "Please wait..." : "Post"}</button>
           </footer>
         ) : null}

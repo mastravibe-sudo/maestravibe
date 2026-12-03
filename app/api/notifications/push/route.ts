@@ -11,6 +11,17 @@ type ActivityRequest =
   | { type: "status"; statusId: string }
   | { type: "profile_view"; profileId: string };
 
+async function pushEnabled(admin: ReturnType<typeof createAdminClient>, userId: string, category: string) {
+  const column = category === "vibe" ? "push_vibe"
+    : category === "comment" ? "push_comment"
+      : category === "follow" ? "push_follow"
+        : category === "message" ? "push_message"
+          : category === "status" ? "push_status"
+            : "push_profile_view";
+  const { data } = await admin.from("notification_preferences").select(column).eq("user_id", userId).maybeSingle();
+  return data ? (data as Record<string, boolean>)[column] !== false : true;
+}
+
 export async function POST(request: Request) {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
@@ -56,7 +67,6 @@ export async function POST(request: Request) {
   }
 
   let notificationId: string | null = null;
-  let messageConversationId: string | null = null;
   if (activity.type === "status") {
     const { data: status, error: statusError } = await admin
       .from("statuses")
@@ -99,6 +109,7 @@ export async function POST(request: Request) {
     if (actorError) return Response.json({ error: "Could not load status sender." }, { status: 500 });
     let sent = 0;
     for (const notification of notifications ?? []) {
+      if (!await pushEnabled(admin, notification.recipient_id, "status")) continue;
       const { data: subscriptions, error: subscriptionsError } = await admin
         .from("push_subscriptions")
         .select("endpoint,p256dh,auth")
@@ -194,29 +205,86 @@ export async function POST(request: Request) {
       .maybeSingle();
     if (messageError) return Response.json({ error: "Could not verify the sent message." }, { status: 500 });
     if (!message) return Response.json({ sent: 0, skipped: true });
-    messageConversationId = message.conversation_id;
-
     const { data: conversation, error: conversationError } = await admin
       .from("conversations")
-      .select("participant_one,participant_two")
+      .select("conversation_type,participant_one,participant_two")
       .eq("id", message.conversation_id)
       .maybeSingle();
     if (conversationError) return Response.json({ error: "Could not verify the conversation." }, { status: 500 });
-    if (!conversation || (conversation.participant_one !== user.id && conversation.participant_two !== user.id)) {
+    if (!conversation) {
       return Response.json({ sent: 0, skipped: true });
     }
 
-    const { data: notification, error: notificationError } = await admin
+    let recipientIds: string[];
+    if (conversation.conversation_type === "group") {
+      const { data: members, error: membersError } = await admin
+        .from("conversation_members")
+        .select("user_id")
+        .eq("conversation_id", message.conversation_id);
+      if (membersError) return Response.json({ error: "Could not verify group membership." }, { status: 500 });
+      const memberIds = (members ?? []).map((member) => member.user_id as string);
+      if (!memberIds.includes(user.id)) return Response.json({ sent: 0, skipped: true });
+      recipientIds = memberIds.filter((memberId) => memberId !== user.id);
+    } else {
+      if (conversation.participant_one !== user.id && conversation.participant_two !== user.id) {
+        return Response.json({ sent: 0, skipped: true });
+      }
+      recipientIds = [conversation.participant_one === user.id
+        ? conversation.participant_two
+        : conversation.participant_one].filter((recipientId): recipientId is string => !!recipientId);
+    }
+    if (!recipientIds.length) return Response.json({ sent: 0, skipped: true });
+
+    const { data: notifications, error: notificationError } = await admin
       .from("notifications")
-      .select("id")
+      .select("id,recipient_id")
       .eq("message_id", message.id)
       .eq("actor_id", user.id)
       .eq("type", "message")
       .is("push_sent_at", null)
-      .maybeSingle();
-    if (notificationError) return Response.json({ error: "Could not find the message notification." }, { status: 500 });
-    notificationId = notification?.id ?? null;
-    if (!notificationId) return Response.json({ sent: 0, skipped: true });
+      .in("recipient_id", recipientIds);
+    if (notificationError) return Response.json({ error: "Could not find the message notifications." }, { status: 500 });
+    const { data: actor, error: actorError } = await admin.from("profiles").select("name,username").eq("id", user.id).maybeSingle();
+    if (actorError) return Response.json({ error: "Could not load message sender." }, { status: 500 });
+    const sender = actor?.name || (actor?.username ? `@${actor.username}` : "Someone");
+    let sent = 0;
+    for (const notification of notifications ?? []) {
+      if (!await pushEnabled(admin, notification.recipient_id, "message")) continue;
+      const { data: subscriptions, error: subscriptionsError } = await admin
+        .from("push_subscriptions")
+        .select("endpoint,p256dh,auth")
+        .eq("user_id", notification.recipient_id);
+      if (subscriptionsError) return Response.json({ error: "Could not load push subscriptions." }, { status: 500 });
+      if (subscriptions?.length && (
+        !process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ||
+        !process.env.VAPID_PRIVATE_KEY ||
+        !process.env.VAPID_SUBJECT
+      )) {
+        return Response.json({ error: "Push delivery is not configured." }, { status: 503 });
+      }
+      const { data: claimed, error: claimError } = await admin
+        .from("notifications")
+        .update({ push_sent_at: new Date().toISOString() })
+        .eq("id", notification.id)
+        .is("push_sent_at", null)
+        .select("id")
+        .maybeSingle();
+      if (claimError) return Response.json({ error: "Could not claim message notification delivery." }, { status: 500 });
+      if (!claimed) continue;
+      try {
+        const result = await sendPushNotifications(admin, subscriptions ?? [], {
+          title: "New message",
+          body: `${sender} sent you a message.`,
+          url: "/inbox",
+          tag: `conversation-${message.conversation_id}`,
+        });
+        sent += result.sent;
+      } catch {
+        await admin.from("notifications").update({ push_sent_at: null }).eq("id", notification.id);
+        return Response.json({ error: "Push notification delivery failed." }, { status: 503 });
+      }
+    }
+    return Response.json({ sent, total: (notifications ?? []).length });
   } else {
     const { data: post, error: postError } = await admin
       .from("posts")
@@ -256,6 +324,10 @@ export async function POST(request: Request) {
   if (notificationError) return Response.json({ error: "Could not load notification." }, { status: 500 });
   if (!notification) return Response.json({ sent: 0, skipped: true });
 
+  if (!await pushEnabled(admin, notification.recipient_id, notification.type)) {
+    return Response.json({ sent: 0, skipped: true, preferenceDisabled: true });
+  }
+
   const { data: actor, error: senderError } = notification.actor_id
     ? await admin.from("profiles").select("name,username").eq("id", notification.actor_id).maybeSingle()
     : { data: null, error: null };
@@ -289,9 +361,7 @@ export async function POST(request: Request) {
         : notification.type === "follow" && actor?.username
           ? `/${actor.username}`
           : "/notifications",
-    tag: messageConversationId
-      ? `conversation-${messageConversationId}`
-      : `activity-${notification.id}`,
+    tag: `activity-${notification.id}`,
   };
   if (subscriptions?.length && (
     !process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ||

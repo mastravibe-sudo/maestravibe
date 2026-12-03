@@ -2,7 +2,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Flame, MessageCircle, Share2, X } from "lucide-react";
+import { Bookmark, ChevronDown, ChevronUp, Disc3, Flame, MessageCircle, Share2, Volume2, VolumeX, X } from "lucide-react";
 import { useOverlayHistory } from "@/lib/useOverlayHistory";
 import { activateVideo, deactivateVideo } from "@/lib/activeVideo";
 import { Avatar, mediaOf, type Row } from "@/components/postUtils";
@@ -12,7 +12,7 @@ const rail = "flex h-12 min-w-12 flex-col items-center justify-center gap-0.5 ro
 
 type LikeOverride = { liked: boolean; delta: number; kind: string };
 
-function ShortsViewer({ rows, me, initialId, initialIndex, onClose, onVibe, onOpen, onShare, onWatch, onNearEnd, loadingMore, hasMore, inline = false, onFollow, onSave, followingIds = [], likeOverrides = {}, likePopId }: {
+function ShortsViewer({ rows, me, initialId, initialIndex, onClose, onVibe, onOpen, onShare, onWatch, onNearEnd, loadingMore, hasMore, inline = false, onFollow, onSave, followingIds = [], pendingFollowIds = [], likeOverrides = {}, likePopId, onTabChange }: {
   rows: Row[];
   me: string | null;
   initialId?: string | null;
@@ -29,8 +29,10 @@ function ShortsViewer({ rows, me, initialId, initialIndex, onClose, onVibe, onOp
   onFollow?: (row: Row) => void;
   onSave?: (row: Row) => void;
   followingIds?: string[];
+  pendingFollowIds?: string[];
   likeOverrides?: Record<string, LikeOverride>;
   likePopId?: string | null;
+  onTabChange?: (tab: "For You" | "Following") => void;
 }) {
   useOverlayHistory(onClose, !inline);
   const [muted, setMuted] = useState(inline);
@@ -59,6 +61,13 @@ function ShortsViewer({ rows, me, initialId, initialIndex, onClose, onVibe, onOp
   const initialIdApplied = useRef(false);
   const pendingNextRowId = useRef<string | null>(null);
   const previousPlayableRows = useRef(playableRows);
+  const holdTimer = useRef<number | null>(null);
+  const holdMoved = useRef(false);
+  const holdStarted = useRef(false);
+  const suppressClick = useRef(false);
+  const [speedHint, setSpeedHint] = useState(false);
+  const [soundNotice, setSoundNotice] = useState(false);
+  const [expandedCaptions, setExpandedCaptions] = useState<string[]>([]);
 
   useEffect(() => {
     activeIndexRef.current = activeIndex;
@@ -119,6 +128,7 @@ function ShortsViewer({ rows, me, initialId, initialIndex, onClose, onVibe, onOp
       });
       if (wheelTimer.current !== null) window.clearTimeout(wheelTimer.current);
       if (heartBurstTimer.current !== null) window.clearTimeout(heartBurstTimer.current);
+      if (holdTimer.current !== null) window.clearTimeout(holdTimer.current);
       if (!inline) document.body.style.overflow = previousOverflow;
     };
   }, [goTo, inline]);
@@ -187,7 +197,12 @@ function ShortsViewer({ rows, me, initialId, initialIndex, onClose, onVibe, onOp
     startTouch.current = touch ? { x: touch.clientX, y: touch.clientY } : null;
   };
   const onTouchMove = (event: React.TouchEvent) => {
-    if (startTouch.current) event.preventDefault();
+    if (!startTouch.current) return;
+    const touch = event.touches[0];
+    if (!touch) return;
+    const dx = Math.abs(touch.clientX - startTouch.current.x);
+    const dy = Math.abs(touch.clientY - startTouch.current.y);
+    if (dx > 10 && dx > dy) holdMoved.current = true;
   };
   const onTouchEnd = (event: React.TouchEvent) => {
     const start = startTouch.current;
@@ -196,13 +211,8 @@ function ShortsViewer({ rows, me, initialId, initialIndex, onClose, onVibe, onOp
     if (!start || !touch) return;
     const deltaY = start.y - touch.clientY;
     const deltaX = start.x - touch.clientX;
-    const activeVideo = videos.current[activeIndexRef.current];
-    if (activeVideo) {
-      activeVideo.muted = false;
-      setMuted(false);
-    }
     if (Math.abs(deltaX) > 100 && Math.abs(deltaX) > Math.abs(deltaY) * 1.25) {
-      onClose();
+      onTabChange?.(deltaX > 0 ? "Following" : "For You");
       return;
     }
     if (Math.abs(deltaY) >= 40) goTo(activeIndexRef.current + (deltaY > 0 ? 1 : -1));
@@ -227,8 +237,50 @@ function ShortsViewer({ rows, me, initialId, initialIndex, onClose, onVibe, onOp
     }
   };
 
-  const handleVideoTap = (row: Row, slot: number) => {
-    const now = Date.now();
+  const startHold = (event: React.PointerEvent<HTMLElement>) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    const target = event.target as HTMLElement;
+    if (target.closest("button,a,input,select")) return;
+    holdMoved.current = false;
+    holdStarted.current = false;
+    suppressClick.current = false;
+    holdTimer.current = window.setTimeout(() => {
+      if (holdMoved.current) return;
+      const video = videos.current[activeIndexRef.current];
+      if (!video) return;
+      holdStarted.current = true;
+      suppressClick.current = true;
+      video.playbackRate = 2;
+      setSpeedHint(true);
+    }, 420);
+  };
+
+  const moveHold = (event: React.PointerEvent<HTMLElement>) => {
+    if (holdTimer.current === null) return;
+    if (event.movementX || event.movementY) {
+      holdMoved.current = true;
+    }
+  };
+
+  const endHold = () => {
+    if (holdTimer.current !== null) {
+      window.clearTimeout(holdTimer.current);
+      holdTimer.current = null;
+    }
+    const video = videos.current[activeIndexRef.current];
+    if (holdStarted.current && video) {
+      video.playbackRate = 1;
+    }
+    holdStarted.current = false;
+    setSpeedHint(false);
+  };
+
+  const handleVideoTap = (row: Row, slot: number, tapTime: number) => {
+    if (suppressClick.current) {
+      suppressClick.current = false;
+      return;
+    }
+    const now = tapTime;
     const previousTap = lastVideoTap.current;
     if (previousTap?.id === row.id && now - previousTap.at < 320) {
       lastVideoTap.current = null;
@@ -251,7 +303,7 @@ function ShortsViewer({ rows, me, initialId, initialIndex, onClose, onVibe, onOp
   };
 
   return (
-    <div className={inline ? "relative h-[calc(100dvh-13rem)] min-h-[400px] overflow-hidden rounded-2xl bg-black sm:h-[min(78dvh,900px)]" : "fixed inset-0 z-[55] bg-black"} role="dialog" aria-modal={!inline || undefined} aria-label="Shorts">
+    <div className={inline ? "relative h-[calc(100dvh-7.5rem)] min-h-[400px] overflow-hidden bg-black sm:h-[min(78dvh,900px)]" : "fixed inset-0 z-[55] bg-black"} role="dialog" aria-modal={!inline || undefined} aria-label="Shorts">
       {!inline ? <button onClick={onClose} aria-label="Close shorts" className="absolute left-3 top-3 z-20 flex h-11 w-11 items-center justify-center rounded-full bg-black/50 text-white"><X className="h-6 w-6" /></button> : null}
       {rows.length === 0 ? (
         <p className="flex h-full items-center justify-center text-white/70">
@@ -263,6 +315,23 @@ function ShortsViewer({ rows, me, initialId, initialIndex, onClose, onVibe, onOp
           onTouchStart={onTouchStart}
           onTouchMove={onTouchMove}
           onTouchEnd={onTouchEnd}
+          onScroll={(event) => {
+            const element = event.currentTarget;
+            const sections = [...element.querySelectorAll<HTMLElement>("section[data-short-slot]")];
+            const viewport = element.getBoundingClientRect();
+            let bestIndex = activeIndexRef.current;
+            let bestRatio = 0;
+            sections.forEach((section) => {
+              const rect = section.getBoundingClientRect();
+              const visible = Math.max(0, Math.min(rect.bottom, viewport.bottom) - Math.max(rect.top, viewport.top));
+              const ratio = visible / Math.max(1, rect.height);
+              if (ratio > bestRatio) {
+                bestRatio = ratio;
+                bestIndex = Number(section.dataset.shortSlot ?? 0);
+              }
+            });
+            if (bestRatio >= 0.6 && bestIndex !== activeIndexRef.current) goTo(bestIndex);
+          }}
           className={`h-full snap-y snap-mandatory overflow-y-scroll overscroll-contain touch-none ${inline ? "" : "h-dvh"}`}
         >
           {playableRows.map(({ row, slot }) => {
@@ -276,7 +345,24 @@ function ShortsViewer({ rows, me, initialId, initialIndex, onClose, onVibe, onOp
             const showFollow = !!onFollow && !isFollowing && row.user_id !== me;
             const saved = !!me && row.saves.some((x) => x.user_id === me);
             return (
-              <section key={`${row.id}:${slot}`} style={{ scrollSnapStop: "always", contentVisibility: "auto", containIntrinsicSize: "auto 100dvh" }} className="relative h-full min-h-0 w-full snap-start bg-black">
+              <section
+                key={`${row.id}:${slot}`}
+                data-short-slot={slot}
+                onPointerDown={startHold}
+                onPointerMove={moveHold}
+                onPointerUp={endHold}
+                onPointerCancel={endHold}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  endHold();
+                }}
+                style={{ scrollSnapStop: "always", contentVisibility: "auto", containIntrinsicSize: "auto 100dvh" }}
+                className="relative h-full min-h-0 w-full snap-start overflow-hidden bg-[#06040e]"
+              >
+                {media?.type === "image" || media?.type === "video" ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={media.type === "video" ? (media.poster ?? media.thumbnail ?? "") : media.url} alt="" aria-hidden="true" className={`absolute inset-0 h-full w-full object-cover blur-2xl scale-110 opacity-25 ${media.type === "video" && !(media.poster || media.thumbnail) ? "hidden" : ""}`} />
+                ) : null}
                 {media?.type === "video" && nearby ? (
                   <video
                     ref={(element) => { videos.current[slot] = element; }}
@@ -285,7 +371,7 @@ function ShortsViewer({ rows, me, initialId, initialIndex, onClose, onVibe, onOp
                     poster={media.poster ?? media.thumbnail}
                     muted={muted}
                     playsInline
-                    preload={slot === activeIndex + 1 ? "metadata" : "none"}
+                    preload={slot === activeIndex ? "auto" : slot === activeIndex + 1 || slot === activeIndex - 1 ? "metadata" : "none"}
                     onPlay={(event) => {
                       if (slot !== activeIndexRef.current) {
                         event.currentTarget.pause();
@@ -301,34 +387,52 @@ function ShortsViewer({ rows, me, initialId, initialIndex, onClose, onVibe, onOp
                         pendingNextRowId.current = null;
                       }, 250);
                     }}
-                    onClick={() => handleVideoTap(row, slot)}
-                    className="h-full w-full object-contain"
+                    onClick={(event) => handleVideoTap(row, slot, event.timeStamp)}
+                    className={`relative z-[1] h-full w-full ${media.width && media.height && media.width >= media.height ? "object-contain" : "object-cover"}`}
                   />
                 ) : media?.type === "video" ? (
                   media.poster || media.thumbnail ? (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={media.poster ?? media.thumbnail} alt="" loading="lazy" className="h-full w-full object-contain" />
+                    <img src={media.poster ?? media.thumbnail} alt="" loading="lazy" className="relative z-[1] h-full w-full object-cover" />
                   ) : <div className="h-full w-full bg-black" />
                 ) : media ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={media.url} alt={shown.title || row.body || "Post"} loading="lazy" className="h-full w-full object-contain" />
+                  <img src={media.url} alt={shown.title || row.body || "Post"} loading="lazy" className={`relative z-[1] h-full w-full ${media.width && media.height && media.width >= media.height ? "object-contain" : "object-cover"}`} />
                 ) : null}
                 {heartBurstSlot === slot ? <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-[2] flex items-center justify-center"><Flame className="h-28 w-28 scale-110 fill-pink-400 text-pink-200 drop-shadow-[0_0_24px_rgba(236,72,153,0.8)] transition-transform duration-300" /></div> : null}
                 {pausedId === row.id ? <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center"><span className="rounded-full bg-black/55 p-5 text-3xl text-white">▶</span></div> : null}
-                <div className="absolute bottom-20 right-3 z-[1] flex flex-col items-center gap-3 md:bottom-8">
-                  <div className="relative mb-1 h-12 w-12"><Link href={`/${row.profiles.username}`} aria-label={`Open @${row.profiles.username}`} className="flex h-12 w-12 items-center justify-center rounded-full border border-white/50 bg-black/35"><Avatar p={row.profiles} size="h-11 w-11" /></Link>{showFollow ? <button type="button" onClick={() => onFollow?.(row)} aria-label={`Follow @${row.profiles.username}`} className="absolute -bottom-1 left-1/2 flex h-5 w-5 -translate-x-1/2 items-center justify-center rounded-full bg-linear-to-r from-[#7c3aed] to-[#2563eb] text-xs font-bold text-white">+</button> : null}</div>
+                {speedHint && slot === activeIndex ? <div role="status" className="pointer-events-none absolute left-1/2 top-[calc(env(safe-area-inset-top)+4.75rem)] z-[5] -translate-x-1/2 rounded-full border border-white/20 bg-black/60 px-4 py-2 text-sm font-bold text-white backdrop-blur">2x</div> : null}
+                <div className="absolute bottom-[calc(var(--mv-bottom-nav-height)+env(safe-area-inset-bottom)+0.75rem)] right-3 z-[3] flex flex-col items-center gap-2 md:bottom-6">
+                  <div className="relative mb-1 h-12 w-12">
+                    <Link href={`/${row.profiles.username}`} aria-label={`Open @${row.profiles.username}`} className="flex h-12 w-12 items-center justify-center rounded-full border border-white/50 bg-black/35"><Avatar p={row.profiles} size="h-11 w-11" /></Link>
+                    {showFollow || isFollowing ? <button type="button" disabled={pendingFollowIds.includes(row.user_id)} onClick={() => onFollow?.(row)} aria-label={`${isFollowing ? "Unfollow" : "Follow"} @${row.profiles.username}`} className="absolute -bottom-1 left-1/2 flex h-6 min-w-6 -translate-x-1/2 items-center justify-center rounded-full border border-white/20 bg-linear-to-r from-[#7c3aed] to-[#2563eb] px-1 text-[10px] font-bold text-white disabled:opacity-60">{pendingFollowIds.includes(row.user_id) ? "…" : isFollowing ? "✓" : "+"}</button> : null}
+                  </div>
                   <button onClick={() => onVibe(row)} aria-label={row.type === "struggle" ? "Support" : "Vibe"} className={`${rail} transition-transform duration-200 active:scale-125 ${likePopId === row.id ? "scale-125" : ""} ${liked ? "text-pink-300" : ""}`}><Flame className={`h-6 w-6 ${liked ? "fill-current text-pink-400" : ""}`} />{vibeCount}</button>
-                  <button onClick={() => onOpen(row)} aria-label="Open comments" className={rail}><MessageCircle className="h-6 w-6" />{row.comments.length}</button>
-                  {onSave ? <button onClick={() => onSave(row)} aria-label="Save post" className={`${rail} ${saved ? "text-yellow-400" : ""}`}><span className="text-xl">{saved ? "▣" : "▢"}</span>{saved ? "Saved" : "Save"}</button> : null}
-                  <button onClick={() => onShare(row)} aria-label="Share" className={rail}><Share2 className="h-6 w-6" /></button>
+                  <button onClick={() => onOpen(row)} aria-label="Open comments" className={`${rail} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300`}><MessageCircle className="h-6 w-6" />{row.comments.length}</button>
+                  {onSave ? <button onClick={() => onSave(row)} aria-label={saved ? "Remove saved post" : "Save post"} className={`${rail} ${saved ? "text-yellow-300" : ""}`}><Bookmark className={`h-6 w-6 ${saved ? "fill-current" : ""}`} />Save</button> : null}
+                  <button onClick={() => onShare(row)} aria-label="Share" className={rail}><Share2 className="h-6 w-6" />Share</button>
+                  <button type="button" onClick={() => { const video = videos.current[slot]; if (!video) return; video.muted = !video.muted; setMuted(video.muted); }} aria-label={muted ? "Unmute" : "Mute"} className={rail}>{muted ? <VolumeX className="h-6 w-6" /> : <Volume2 className="h-6 w-6" />}{muted ? "Mute" : "Sound"}</button>
+                  <button type="button" onClick={() => setSoundNotice(true)} aria-label="Sound details" className="flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/40 text-violet-200"><Disc3 className="h-5 w-5" /></button>
                 </div>
-                <div className="absolute bottom-20 left-3 right-20 z-[1] text-white md:bottom-8">
-                  <div className="mb-2 flex items-center gap-2"><Link href={`/${row.profiles.username}`} className="truncate font-semibold">@{row.profiles.username}</Link>{showFollow ? <button onClick={() => onFollow?.(row)} className="rounded-full border border-white/70 px-3 py-1 text-xs font-semibold">Follow</button> : isFollowing ? <span className="rounded-full border border-white/30 px-3 py-1 text-xs text-white/70">Following</span> : null}</div>
-                  {shown.title ? <p className="font-bold">{shown.title}</p> : null}
-                  {row.body ? <p className="line-clamp-2 text-sm text-white/90">{row.body}</p> : null}
-                  {row.tags?.length ? <p className="mt-1 line-clamp-1 text-xs text-white/85">{row.tags.map((tag) => `#${tag}`).join(" ")}</p> : null}
-                  <p className="mt-1 text-xs text-white/70">♫ Original sound · MaestraVibe</p>
+                <div className="absolute bottom-[calc(var(--mv-bottom-nav-height)+env(safe-area-inset-bottom)+0.75rem)] left-3 right-24 z-[3] text-white md:bottom-6">
+                  <div className="mb-2 flex items-center gap-2"><Link href={`/${row.profiles.username}`} className="truncate font-semibold drop-shadow">@{row.profiles.username}</Link>{showFollow || isFollowing ? <button disabled={pendingFollowIds.includes(row.user_id)} onClick={() => onFollow?.(row)} className="min-h-11 rounded-full border border-white/70 px-3 text-xs font-semibold backdrop-blur disabled:opacity-60">{pendingFollowIds.includes(row.user_id) ? "…" : isFollowing ? "Following" : "Follow"}</button> : null}</div>
+                  {shown.title ? <p className="font-bold drop-shadow">{shown.title}</p> : null}
+                  {row.body ? (
+                    <button type="button" onClick={() => setExpandedCaptions((current) => current.includes(row.id) ? current.filter((id) => id !== row.id) : [...current, row.id])} className="block max-w-full text-left">
+                      <p className={`rounded-lg bg-gradient-to-r from-black/55 to-transparent px-2 py-1 text-sm leading-snug text-white ${expandedCaptions.includes(row.id) ? "whitespace-pre-wrap" : "line-clamp-2"}`}>{row.body}</p>
+                      {row.body.length > 90 ? <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-black/50 px-2 py-1 text-[10px] text-white/90">{expandedCaptions.includes(row.id) ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}{expandedCaptions.includes(row.id) ? "Less" : "More"}</span> : null}
+                    </button>
+                  ) : null}
+                  {row.tags?.length ? <p className="mt-1 line-clamp-1 text-xs text-white drop-shadow">{row.tags.map((tag) => `#${tag}`).join(" ")}</p> : null}
+                  {row.location ? <p className="mt-1 text-xs text-white/85 drop-shadow">{row.location}</p> : null}
+                  <p className="mt-1 text-xs text-white/80">Original sound · MaestraVibe</p>
                 </div>
+                {soundNotice ? (
+                  <div role="status" className="absolute bottom-24 left-1/2 z-[8] w-[min(18rem,calc(100%-2rem))] -translate-x-1/2 rounded-xl border border-white/15 bg-black/75 px-4 py-3 text-center text-xs text-white backdrop-blur">
+                    <p>Sound details unavailable for this post.</p>
+                    <button type="button" onClick={() => setSoundNotice(false)} className="mt-2 min-h-11 rounded-lg border border-white/15 px-4 text-xs font-semibold">Close</button>
+                  </div>
+                ) : null}
               </section>
             );
           })}

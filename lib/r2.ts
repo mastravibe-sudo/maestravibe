@@ -26,14 +26,22 @@ export async function deleteObject(key: string) {
   await r2.send(new DeleteObjectCommand({ Bucket: process.env.R2_BUCKET!, Key: key }));
 }
 
+export function chatMediaReference(key: string): string {
+  return `https://chat-media.internal/${key}`;
+}
+
 export function chatMediaObjectKey(mediaUrl: string): string | null {
+  const internalPrefix = "https://chat-media.internal/";
   const publicBase = process.env.R2_PUBLIC_URL?.replace(/\/+$/, "");
   const prefix = publicBase ? `${publicBase}/chat-media/` : "";
-  if (!prefix || !mediaUrl.startsWith(prefix)) return null;
+  const isInternalReference = mediaUrl.startsWith(internalPrefix);
+  if (!isInternalReference && (!prefix || !mediaUrl.startsWith(prefix))) return null;
 
   let key: string;
   try {
-    key = `chat-media/${decodeURIComponent(mediaUrl.slice(prefix.length))}`;
+    key = isInternalReference
+      ? decodeURIComponent(mediaUrl.slice(internalPrefix.length))
+      : `chat-media/${decodeURIComponent(mediaUrl.slice(prefix.length))}`;
   } catch {
     return null;
   }

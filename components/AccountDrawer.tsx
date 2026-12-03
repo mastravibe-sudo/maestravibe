@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { CircleHelp, Compass, LogOut, Settings, ShoppingBag, X } from "lucide-react";
+import { Bell, CircleHelp, Compass, Download, House, Inbox, LogOut, Plus, Settings, Share2, ShoppingBag, UserRound, X } from "lucide-react";
 import type { CurrentUserProfile } from "@/components/CurrentUserContext";
-import GetAppButton from "@/components/GetAppButton";
 import { createClient } from "@/lib/supabase/client";
+import { SITE_URL } from "@/lib/site";
+import { useOverlayHistory } from "@/lib/useOverlayHistory";
 
 export default function AccountDrawer({
   open,
@@ -21,15 +22,38 @@ export default function AccountDrawer({
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const closeRef = useRef(onClose);
+  useEffect(() => { closeRef.current = onClose; }, [onClose]);
+  useOverlayHistory(() => closeRef.current(), open);
 
   useEffect(() => {
     if (!open) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      opener?.focus();
+    };
   }, [onClose, open]);
+
+  const shareApp = async () => {
+    const shareData = { title: "Maestra Vibe", text: "Join me on Maestra Vibe.", url: SITE_URL };
+    try {
+      if (navigator.share) {
+        await navigator.share(shareData);
+        return;
+      }
+      await navigator.clipboard.writeText(SITE_URL);
+      setNotice("App link copied.");
+    } catch (shareError) {
+      if (shareError instanceof DOMException && shareError.name === "AbortError") return;
+      setError("Could not share the app link.");
+    }
+  };
 
   const signOut = async () => {
     const { error: signOutError } = await createClient().auth.signOut();
@@ -72,35 +96,37 @@ export default function AccountDrawer({
               {profile?.username ? <p className="truncate text-sm text-violet-200/70">@{profile.username}</p> : null}
             </div>
           </div>
-          <button type="button" onClick={onClose} aria-label="Close menu" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white/70 hover:bg-white/10 hover:text-white">
+          <button type="button" onClick={onClose} aria-label="Close menu" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white/70 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300">
             <X className="h-5 w-5" />
           </button>
         </header>
 
-        <nav className="space-y-3">
-          <Link href="/settings" onClick={onClose} className="flex min-h-12 items-center gap-3 rounded-xl px-3 text-sm font-medium hover:bg-white/10">
-            <Settings className="h-5 w-5 text-violet-300" /> Settings
-          </Link>
-          <Link href="/discover" onClick={onClose} className="flex min-h-12 items-center gap-3 rounded-xl px-3 text-sm font-medium hover:bg-white/10">
-            <Compass className="h-5 w-5 text-blue-300" /> Discover
-          </Link>
-          <Link href="/market" onClick={onClose} className="flex min-h-12 items-center gap-3 rounded-xl px-3 text-sm font-medium hover:bg-white/10">
-            <ShoppingBag className="h-5 w-5 text-violet-300" /> Maestra Market
-          </Link>
-          <div className="flex min-h-12 items-center justify-between gap-3 rounded-xl px-3 hover:bg-white/5">
-            <span className="flex items-center gap-3 text-sm font-medium"><span className="text-lg text-blue-300" aria-hidden="true">↓</span> Get app</span>
-            <GetAppButton />
-          </div>
-          <details className="group rounded-xl open:bg-white/[0.04]">
-            <summary className="flex min-h-12 cursor-pointer list-none items-center gap-3 rounded-xl px-3 text-sm font-medium hover:bg-white/10">
-              <CircleHelp className="h-5 w-5 text-blue-300" /> Training / Help
-            </summary>
-            <div className="space-y-3 px-3 pb-4 pl-11 text-xs leading-relaxed text-white/65">
-              <p>Choose For You to discover creators, or Following to catch up with your circle.</p>
-              <p>Share a post from the composer, and use Vibe or comments to connect with creators.</p>
-              <Link href="/friends" onClick={onClose} className="inline-flex min-h-9 items-center font-semibold text-violet-200 hover:text-white">Explore friends</Link>
-            </div>
-          </details>
+        <nav className="space-y-5 overflow-y-auto" aria-label="Account navigation">
+          <DrawerGroup title="Main">
+            <DrawerLink href="/" onClose={onClose} icon={<House />} label="Home" />
+            <DrawerLink href="/discover" onClose={onClose} icon={<Compass />} label="Discover" />
+            <DrawerLink href="/market" onClose={onClose} icon={<ShoppingBag />} label="Maestra Market" />
+          </DrawerGroup>
+          <DrawerGroup title="Connections">
+            <DrawerLink href="/inbox" onClose={onClose} icon={<Inbox />} label="Inbox" />
+            <DrawerLink href="/notifications" onClose={onClose} icon={<Bell />} label="Notifications" />
+          </DrawerGroup>
+          <DrawerGroup title="Creator">
+            <DrawerLink href={profile?.username ? `/${profile.username}` : "/login"} onClose={onClose} icon={<UserRound />} label="Profile" />
+            <DrawerLink href={profile?.username ? `/${profile.username}?edit=1` : "/login"} onClose={onClose} icon={<Plus />} label="Studio / Upload" />
+          </DrawerGroup>
+          <DrawerGroup title="Help">
+            <DrawerLink href="/friends" onClose={onClose} icon={<CircleHelp />} label="Help / Training" />
+            <DrawerLink href="/get-app" onClose={onClose} icon={<Download />} label="Install App" />
+          </DrawerGroup>
+          <DrawerGroup title="App">
+            <button type="button" onClick={() => void shareApp()} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300">
+              <Share2 className="h-5 w-5 text-violet-300" /> Share App
+            </button>
+          </DrawerGroup>
+          <DrawerGroup title="Settings">
+            <DrawerLink href="/settings" onClose={onClose} icon={<Settings />} label="Settings" />
+          </DrawerGroup>
           {userId ? (
             <button type="button" onClick={() => void signOut()} className="mt-3 flex min-h-12 w-full items-center gap-3 rounded-xl bg-linear-to-r from-[#7c3aed] to-[#2563eb] px-3 text-left text-sm font-semibold text-white shadow-lg shadow-violet-950/30">
               <LogOut className="h-5 w-5" /> Log out
@@ -112,7 +138,35 @@ export default function AccountDrawer({
           )}
         </nav>
         {error ? <p role="alert" className="mt-4 rounded-lg border border-pink-400/20 bg-pink-400/10 p-3 text-sm text-pink-100">{error}</p> : null}
+        {notice ? <p role="status" className="mt-4 rounded-lg border border-violet-300/15 bg-violet-500/10 p-3 text-sm text-violet-200">{notice}</p> : null}
       </aside>
     </div>
+  );
+}
+
+function DrawerGroup({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section>
+      <h3 className="mb-1 px-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-white/45">{title}</h3>
+      <div className="space-y-1">{children}</div>
+    </section>
+  );
+}
+
+function DrawerLink({
+  href,
+  label,
+  icon,
+  onClose,
+}: {
+  href: string;
+  label: string;
+  icon: React.ReactNode;
+  onClose: () => void;
+}) {
+  return (
+    <Link href={href} onClick={onClose} className="flex min-h-12 items-center gap-3 rounded-xl px-3 text-sm font-medium text-[#e4e0f5] hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300">
+      <span className="[&>svg]:h-5 [&>svg]:w-5 text-violet-300">{icon}</span>{label}
+    </Link>
   );
 }

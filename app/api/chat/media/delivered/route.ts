@@ -1,7 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { chatMediaObjectKey, deleteObject } from "@/lib/r2";
 
-type MediaDeliveryResult = { image_url: string | null; voice_url: string | null };
+type MediaDeliveryResult = { image_url: string | null; voice_url: string | null; video_url: string | null };
 
 export async function POST(request: Request) {
   const supabase = await createClient();
@@ -20,16 +20,19 @@ export async function POST(request: Request) {
 
   const { data: message, error: messageError } = await supabase
     .from("messages")
-    .select("sender_id,image_url,voice_url")
+    .select("sender_id,image_url,voice_url,video_url")
     .eq("id", messageId)
     .maybeSingle();
   if (messageError) return Response.json({ error: "Could not verify this chat message." }, { status: 500 });
   if (!message) return Response.json({ error: "Message not found." }, { status: 404 });
   if (message.sender_id === user.id) return Response.json({ error: "Only the recipient can confirm delivery." }, { status: 403 });
-  const keys = [message.image_url, message.voice_url]
-    .filter((url): url is string => !!url)
+  const mediaUrls = [message.image_url, message.voice_url, message.video_url]
+    .filter((url): url is string => !!url);
+  if (!mediaUrls.length) return Response.json({ ok: true, alreadyDelivered: true });
+
+  const storedKeys = mediaUrls
     .map(chatMediaObjectKey);
-  if (keys.some((key) => key === null)) {
+  if (storedKeys.some((key) => key === null)) {
     return Response.json({ error: "Chat media URL is not stored in the private chat-media area." }, { status: 400 });
   }
 
@@ -37,6 +40,23 @@ export async function POST(request: Request) {
   if (deliveryError) return Response.json({ error: "Could not mark chat media as delivered." }, { status: 500 });
   const delivered = (Array.isArray(data) ? data[0] : data) as MediaDeliveryResult | null;
   if (!delivered) return Response.json({ error: "This conversation is not available to you." }, { status: 403 });
+
+  const keys = [delivered.image_url, delivered.voice_url, delivered.video_url]
+    .filter((url): url is string => !!url)
+    .map(chatMediaObjectKey);
+  if (keys.some((key) => key === null)) {
+    return Response.json({ error: "Delivered chat media URL is not stored in the private chat-media area." }, { status: 400 });
+  }
+  if (!keys.length) {
+    const { data: remaining, error: remainingError } = await supabase
+      .from("messages")
+      .select("image_url,voice_url,video_url")
+      .eq("id", messageId)
+      .maybeSingle();
+    if (remainingError) return Response.json({ error: "Could not verify remaining group media delivery." }, { status: 500 });
+    const retainedForOtherMembers = Boolean(remaining?.image_url || remaining?.voice_url || remaining?.video_url);
+    return Response.json({ ok: true, retainedForOtherMembers, alreadyDelivered: !retainedForOtherMembers });
+  }
 
   try {
     await Promise.all(keys.filter((key): key is string => key !== null).map(deleteObject));

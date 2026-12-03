@@ -10,6 +10,7 @@ type AdminListing = { id: string; title: string; category: string; status: strin
 type Announcement = { id: string; title: string; body: string; published_at: string };
 type AuditEntry = { id: string; action: string; target_id: string | null; details: Record<string, unknown>; created_at: string };
 type Counts = { accounts: number; posts: number; listings: number; announcements: number };
+type FeaturedBanner = { id: string; title: string; image_url: string; destination: string; starts_at: string | null; ends_at: string | null; sort_order: number; active: boolean };
 
 const labelClass = "mb-1.5 block text-xs font-medium text-zinc-400";
 const inputClass = "w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2.5 text-sm text-zinc-100 outline-none focus:border-blue-400";
@@ -39,28 +40,34 @@ export default function AdminDashboard({ adminId }: { adminId: string }) {
   const [workingId, setWorkingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [banners, setBanners] = useState<FeaturedBanner[]>([]);
+  const [bannerTitle, setBannerTitle] = useState("");
+  const [bannerImage, setBannerImage] = useState("");
+  const [bannerDestination, setBannerDestination] = useState("/discover");
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const [accountResult, postResult, listingResult, announcementResult, auditResult, profileCount, postCount, listingCount] = await Promise.all([
+    const [accountResult, postResult, listingResult, announcementResult, auditResult, bannerResult, profileCount, postCount, listingCount] = await Promise.all([
       supabase.from("profiles").select("id,username,name,account_status,created_at").order("created_at", { ascending: false }).limit(100),
       supabase.from("posts").select("id,type,body,created_at,profiles!posts_user_id_fkey(username,name)").order("created_at", { ascending: false }).limit(12),
       supabase.from("marketplace_listings").select("id,title,category,status,price,created_at").order("created_at", { ascending: false }).limit(8),
       supabase.from("app_announcements").select("id,title,body,published_at").order("published_at", { ascending: false }).limit(8),
       supabase.from("admin_audit_log").select("id,action,target_id,details,created_at").order("created_at", { ascending: false }).limit(12),
+      supabase.from("featured_banners").select("id,title,image_url,destination,starts_at,ends_at,sort_order,active").order("sort_order", { ascending: true }).limit(20),
       supabase.from("profiles").select("id", { count: "exact", head: true }),
       supabase.from("posts").select("id", { count: "exact", head: true }),
       supabase.from("marketplace_listings").select("id", { count: "exact", head: true }),
     ]);
 
-    const firstError = accountResult.error || postResult.error || listingResult.error || announcementResult.error || auditResult.error || profileCount.error || postCount.error || listingCount.error;
+    const firstError = accountResult.error || postResult.error || listingResult.error || announcementResult.error || auditResult.error || bannerResult.error || profileCount.error || postCount.error || listingCount.error;
     if (firstError) setError(firstError.message);
     setAccounts((accountResult.data ?? []) as AdminAccount[]);
     setPosts((postResult.data ?? []) as unknown as AdminPost[]);
     setListings((listingResult.data ?? []) as AdminListing[]);
     setAnnouncements((announcementResult.data ?? []) as Announcement[]);
     setAudit((auditResult.data ?? []) as AuditEntry[]);
+    setBanners((bannerResult.data ?? []) as FeaturedBanner[]);
     setCounts({
       accounts: profileCount.count ?? 0,
       posts: postCount.count ?? 0,
@@ -136,6 +143,54 @@ export default function AdminDashboard({ adminId }: { adminId: string }) {
       await load();
     }
     setSaving(false);
+  };
+
+  const publishBanner = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setSaving(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const destination = bannerDestination.trim();
+      if (destination !== "/" && (!destination.startsWith("/") || destination.startsWith("//"))) throw new Error("Banner destination must be an internal page starting with /.");
+      if (!/^https:\/\//i.test(bannerImage.trim())) throw new Error("Banner image must use an https:// URL.");
+      const { error: insertError } = await supabase.from("featured_banners").insert({
+        title: bannerTitle.trim(),
+        image_url: bannerImage.trim(),
+        destination,
+        active: true,
+        sort_order: banners.length,
+        created_by: adminId,
+      });
+      if (insertError) throw insertError;
+      setBannerTitle("");
+      setBannerImage("");
+      setBannerDestination("/discover");
+      setSuccess("Featured banner published.");
+      await load();
+    } catch (bannerError) {
+      setError(bannerError instanceof Error ? bannerError.message : "Could not publish banner.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleBanner = async (banner: FeaturedBanner) => {
+    setWorkingId(banner.id);
+    setError(null);
+    const { error: updateError } = await supabase.from("featured_banners").update({ active: !banner.active }).eq("id", banner.id);
+    if (updateError) setError(updateError.message);
+    else await load();
+    setWorkingId(null);
+  };
+
+  const deleteBanner = async (banner: FeaturedBanner) => {
+    if (!window.confirm("Delete this featured banner?")) return;
+    setWorkingId(banner.id);
+    const { error: deleteError } = await supabase.from("featured_banners").delete().eq("id", banner.id);
+    if (deleteError) setError(deleteError.message);
+    else await load();
+    setWorkingId(null);
   };
 
   const visibleAccounts = accounts.filter((account) => `${account.name ?? ""} ${account.username}`.toLowerCase().includes(search.toLowerCase()));
@@ -216,6 +271,25 @@ export default function AdminDashboard({ adminId }: { adminId: string }) {
         </div>
 
         <aside className="space-y-5">
+          <form onSubmit={publishBanner} className="space-y-3 rounded-xl border border-white/10 bg-zinc-900 p-4">
+            <div><h2 className="font-semibold text-white">Featured banner</h2><p className="mt-1 text-xs text-zinc-500">Internal Maestra destination only.</p></div>
+            <label className="block"><span className={labelClass}>Title</span><input required maxLength={120} value={bannerTitle} onChange={(event) => setBannerTitle(event.target.value)} className={inputClass} placeholder="Discover creators" /></label>
+            <label className="block"><span className={labelClass}>Image URL</span><input required type="url" value={bannerImage} onChange={(event) => setBannerImage(event.target.value)} className={inputClass} placeholder="https://..." /></label>
+            <label className="block"><span className={labelClass}>Internal destination</span><input required value={bannerDestination} onChange={(event) => setBannerDestination(event.target.value)} className={inputClass} placeholder="/discover" /></label>
+            <button disabled={saving} className="min-h-11 w-full rounded-lg bg-violet-600 px-4 text-sm font-semibold text-white disabled:opacity-50">{saving ? "Publishing..." : "Publish banner"}</button>
+          </form>
+          {banners.length ? <section className="rounded-xl border border-white/10 bg-zinc-900 p-4">
+            <h2 className="font-semibold text-white">Featured banners</h2>
+            <div className="mt-3 space-y-2">
+              {banners.map((banner) => (
+                <article key={banner.id} className="flex items-center gap-3 rounded-lg border border-white/[0.06] p-3">
+                  <div className="min-w-0 flex-1"><p className="truncate text-sm text-white">{banner.title}</p><p className="truncate text-xs text-zinc-500">{banner.destination}</p></div>
+                  <button type="button" disabled={workingId === banner.id} onClick={() => void toggleBanner(banner)} className="min-h-11 rounded-md border border-white/10 px-2 text-xs">{banner.active ? "Hide" : "Show"}</button>
+                  <button type="button" disabled={workingId === banner.id} onClick={() => void deleteBanner(banner)} className="min-h-11 rounded-md border border-red-400/20 px-2 text-xs text-red-200">Delete</button>
+                </article>
+              ))}
+            </div>
+          </section> : null}
           <form onSubmit={publishAnnouncement} className="space-y-3 rounded-xl border border-white/10 bg-zinc-900 p-4">
             <div><h2 className="font-semibold text-white">Send app update</h2><p className="mt-1 text-xs text-zinc-500">Publish an announcement to users’ Notifications section.</p></div>
             <label className="block"><span className={labelClass}>Title</span><input required minLength={3} maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} className={inputClass} placeholder="Planned maintenance" /></label>

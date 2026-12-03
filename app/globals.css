@@ -1,7 +1,57 @@
 @import "tailwindcss";
 
+:root {
+  --mv-space-1: 0.25rem;
+  --mv-space-2: 0.5rem;
+  --mv-space-3: 0.75rem;
+  --mv-space-4: 1rem;
+  --mv-space-5: 1.25rem;
+  --mv-space-6: 1.5rem;
+  --mv-type-xs: 0.75rem;
+  --mv-type-sm: 0.875rem;
+  --mv-type-md: 1rem;
+  --mv-type-lg: 1.125rem;
+  --mv-type-xl: 1.25rem;
+  --mv-radius-sm: 0.5rem;
+  --mv-radius-md: 0.75rem;
+  --mv-radius-lg: 1rem;
+  --mv-radius-xl: 1.25rem;
+  --mv-surface: #110f2e;
+  --mv-surface-elevated: #17132f;
+  --mv-surface-soft: #1d1840;
+  --mv-border: rgb(255 255 255 / 8%);
+  --mv-border-strong: rgb(255 255 255 / 14%);
+  --mv-shadow-sm: 0 4px 14px rgb(0 0 0 / 18%);
+  --mv-shadow-lg: 0 18px 48px rgb(0 0 0 / 38%);
+  --mv-motion-fast: 150ms;
+  --mv-motion-base: 220ms;
+  --mv-motion-slow: 320ms;
+  --mv-z-nav: 40;
+  --mv-z-drawer: 70;
+  --mv-z-dialog: 200;
+  --mv-z-comments: 230;
+  --mv-bottom-nav-height: 4rem;
+  --mv-safe-bottom: env(safe-area-inset-bottom);
+}
+
 body {
   font-family: ui-sans-serif, system-ui, sans-serif;
+}
+
+:where(a, button, input, textarea, select, summary):focus-visible {
+  outline: 2px solid #c4b5fd;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 .profile-canvas-stage {

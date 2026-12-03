@@ -17,13 +17,16 @@ export async function GET(
 
   const { data: message, error: messageError } = await supabase
     .from("messages")
-    .select("sender_id,image_url,voice_url")
+    .select("sender_id,image_url,voice_url,video_url")
     .eq("id", messageId)
     .maybeSingle();
   if (messageError) return Response.json({ error: "Could not verify this chat message." }, { status: 500 });
   if (!message) return Response.json({ error: "Message not found." }, { status: 404 });
 
-  const mediaUrl = message.voice_url ?? message.image_url;
+  const mediaUrl = message.voice_url ?? message.video_url ?? message.image_url;
+  const mediaType = message.voice_url ? "audio"
+    : message.video_url ? "video"
+      : "image";
   const key = mediaUrl ? chatMediaObjectKey(mediaUrl) : null;
   if (!key) return Response.json({ error: "This message has no temporary media available." }, { status: 404 });
 
@@ -37,7 +40,7 @@ export async function GET(
     new Uint8Array(responseBody).set(bytes);
     return new Response(responseBody, {
       headers: {
-        "Content-Type": object.ContentType ?? (message.voice_url ? "audio/webm" : "image/webp"),
+        "Content-Type": object.ContentType ?? (mediaType === "audio" ? "audio/webm" : mediaType === "video" ? "video/mp4" : "image/webp"),
         "Cache-Control": "private, max-age=3600",
         "Content-Length": String(bytes.byteLength),
       },

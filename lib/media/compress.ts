@@ -4,6 +4,7 @@
 export const MEDIA_LIMITS = {
   imageMaxBytes: 70 * 1024,
   imageMaxEdge: 1080,
+  imageMinShortEdge: 750,
   videoMaxSeconds: 30, // har video 30 second tak
 videoMaxBytes: 2.5 * 1024 * 1024,
 } as const;
@@ -26,6 +27,9 @@ export async function compressImage(
   const url = URL.createObjectURL(file);
   try {
     const img = await loadImage(url);
+    if (Math.min(img.width, img.height) < MEDIA_LIMITS.imageMinShortEdge) {
+      throw new Error("This image is too small. The short edge must be at least 750 px.");
+    }
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Your browser could not prepare this image.");

@@ -4,26 +4,28 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import type { ReactNode } from "react";
-import { Bookmark, Clapperboard, ExternalLink, Flame, ImagePlus, MessageCircle, Play, Repeat2, Share2, ShoppingBag, Video } from "lucide-react";
+import { Bookmark, Clapperboard, ExternalLink, Flame, MessageCircle, Play, Repeat2, Share2, ShoppingBag } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { typeMeta } from "@/components/postMeta";
 import { Avatar, ago, mediaOf, type Orig, type Row } from "@/components/postUtils";
 import { diversifyFeed, rankVideos } from "@/lib/feed/rank";
 import { requestActivityPush as sendActivityPush } from "@/lib/notifications/client";
 import { activateVideo, deactivateVideo, hasActiveVideo, isVideoActive } from "@/lib/activeVideo";
+import { emitFollowChange } from "@/lib/followStore";
+import StatusBar from "@/components/StatusBar";
 
 
 const ShortsViewer = dynamic(() => import("@/components/ShortsViewer"), { loading: () => null });
 const PostViewer = dynamic(() => import("@/components/PostViewer"), { loading: () => null });
 const CommentsSheet = dynamic(() => import("@/components/CommentsSheet"), { loading: () => null });
+const ShareSheet = dynamic(() => import("@/components/ShareSheet"), { loading: () => null });
 
 const SELECT =
   "id,type,title,body,tags,location,media,image_url,created_at,user_id,comment_policy,comments_closed,share_policy,repost_of," +
   "profiles!posts_user_id_fkey(username,name,avatar_url,style),vibes(user_id,kind),saves(user_id)," +
-  "comments(id,body,pinned,created_at,user_id,profiles!comments_user_id_fkey(username,name,avatar_url))";
+  "comments(id,body,pinned,created_at,user_id,parent_id,profiles!comments_user_id_fkey(username,name,avatar_url),comment_likes(user_id))";
 const ORIG = "id,title,body,image_url,media,profiles!posts_user_id_fkey(username,name,avatar_url)";
-const BRAND = "bg-linear-to-r from-violet-600 via-fuchsia-500 to-blue-500";
-const card = "overflow-hidden rounded-xl border border-white/[0.06] bg-[#110f2e]";
+const card = "overflow-hidden border-y border-white/[0.08] bg-[#0d0b20]";
 const act = "flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-full px-3 text-base text-[#c9c4e8] hover:bg-white/10 active:scale-95 disabled:opacity-40";
 const TABS = ["For You", "Following"] as const;
 const POSTS_PER_PAGE = 20;
@@ -41,6 +43,8 @@ export default function DbFeed({ circleCard, discoverCard }: { circleCard?: Reac
   const [rows, setRows] = useState<Row[]>([]);
   const [me, setMe] = useState<string | null>(null);
   const [following, setFollowing] = useState<string[]>([]);
+  const [hideOwnReposts, setHideOwnReposts] = useState(true);
+  const [pendingFollowIds, setPendingFollowIds] = useState<string[]>([]);
   const [tab, setTab] = useState<(typeof TABS)[number]>("For You");
   const [loading, setLoading] = useState(true);
   const [shorts, setShorts] = useState(false);
@@ -50,6 +54,7 @@ export default function DbFeed({ circleCard, discoverCard }: { circleCard?: Reac
   const [openId, setOpenId] = useState<string | null>(null);
   const [openComments, setOpenComments] = useState(false);
   const [commentsId, setCommentsId] = useState<string | null>(null);
+  const [shareId, setShareId] = useState<string | null>(null);
   const [hidden, setHidden] = useState<string[]>([]);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
@@ -102,18 +107,24 @@ export default function DbFeed({ circleCard, discoverCard }: { circleCard?: Reac
       }
     });
     if (user) {
-      const { data: f } = await supabase.from("follows").select("followed_id").eq("follower_id", user.id);
+      const [{ data: f }, { data: preference }] = await Promise.all([
+        supabase.from("follows").select("followed_id").eq("follower_id", user.id),
+        supabase.from("profiles").select("hide_reposts_in_own_feed").eq("id", user.id).maybeSingle(),
+      ]);
       setFollowing((f ?? []).map((x) => x.followed_id as string));
+      setHideOwnReposts(preference?.hide_reposts_in_own_feed !== false);
     } else {
       setFollowing([]);
     }
     const { data, error: err } = postsResult;
     if (err) {
-      setError(/column|schema cache/i.test(err.message) ? "Database update needed: run post_settings.sql and reactions.sql from supabase/migrations in the Supabase SQL Editor." : err.message);
+      setError(/column|schema cache/i.test(err.message) ? "Database schema update needed. In the Supabase SQL Editor, run comments_threads_likes.sql, post_settings.sql, and reactions.sql from supabase/migrations." : err.message);
       setLoading(false);
       return;
     }
-    const list = (data as unknown as Row[]) ?? [];
+    const list = ((data as unknown as Row[]) ?? []).filter((row) =>
+      !(hideOwnReposts && user?.id && row.repost_of && row.user_id === user.id)
+    );
     postsPage.current = list.length;
     setHasMorePosts(list.length === POSTS_PER_PAGE);
     const ids = [...new Set(list.map((r) => r.repost_of).filter((x): x is string => !!x))];
@@ -126,7 +137,7 @@ export default function DbFeed({ circleCard, discoverCard }: { circleCard?: Reac
     likeOverridesRef.current = {};
     setLikeOverrides({});
     setLoading(false);
-  }, [supabase]);
+  }, [hideOwnReposts, supabase]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -142,8 +153,16 @@ export default function DbFeed({ circleCard, discoverCard }: { circleCard?: Reac
   useEffect(() => {
     const refreshFeed = () => void load();
     window.addEventListener("mv:post-published", refreshFeed);
+    const onRepostPreference = (event: Event) => {
+      const detail = (event as CustomEvent<{ hideOwnReposts?: boolean }>).detail;
+      if (typeof detail.hideOwnReposts === "boolean") {
+        setHideOwnReposts(detail.hideOwnReposts);
+      }
+    };
+    window.addEventListener("mv:repost-preference-change", onRepostPreference);
     return () => {
       window.removeEventListener("mv:post-published", refreshFeed);
+      window.removeEventListener("mv:repost-preference-change", onRepostPreference);
     };
   }, [load]);
 
@@ -244,13 +263,58 @@ export default function DbFeed({ circleCard, discoverCard }: { circleCard?: Reac
     const fresh = data as unknown as Row;
     setRows((current) => current.map((r) => r.id === id ? { ...fresh, original: r.original } : r));
   }, [supabase]);
-  const comment = useCallback(async (r: Row, body: string) => {
+  const comment = useCallback(async (r: Row, body: string, parentId?: string) => {
     if (!me) return need();
-    const { error: commentError } = await supabase.from("comments").insert({ post_id: r.id, user_id: me, body });
-    if (commentError) return fail(commentError);
+    const pendingId = `pending-comment:${crypto.randomUUID()}`;
+    const optimistic: import("@/components/postUtils").CommentRow = {
+      id: pendingId,
+      body,
+      pinned: false,
+      created_at: new Date().toISOString(),
+      user_id: me,
+      parent_id: parentId ?? null,
+      profiles: { username: "you", name: "You", avatar_url: null },
+      comment_likes: [],
+    };
+    setRows((current) => current.map((row) => row.id === r.id ? { ...row, comments: [...row.comments, optimistic] } : row));
+    const { error: commentError } = await supabase.from("comments").insert({ post_id: r.id, user_id: me, body, parent_id: parentId ?? null });
+    if (commentError) {
+      setRows((current) => current.map((row) => row.id === r.id ? { ...row, comments: row.comments.filter((entry) => entry.id !== pendingId) } : row));
+      return fail(commentError);
+    }
     void requestActivityPush({ type: "comment", postId: r.id });
     await refreshRow(r.id);
   }, [fail, me, need, refreshRow, supabase]);
+  const likeComment = useCallback(async (commentId: string, liked: boolean) => {
+    if (!me) return need();
+    const { data: commentRow } = await supabase.from("comments").select("post_id").eq("id", commentId).maybeSingle();
+    if (liked) {
+      const { error } = await supabase.from("comment_likes").insert({ comment_id: commentId, user_id: me });
+      if (error) return fail(error);
+    } else {
+      const { error } = await supabase.from("comment_likes").delete().eq("comment_id", commentId).eq("user_id", me);
+      if (error) return fail(error);
+    }
+    if (commentRow?.post_id) await refreshRow(commentRow.post_id);
+  }, [fail, me, need, refreshRow, supabase]);
+  const pinComment = useCallback(async (commentId: string, pinned: boolean) => {
+    const { error } = await supabase.from("comments").update({ pinned }).eq("id", commentId);
+    if (error) return fail(error);
+    const { data: commentRow } = await supabase.from("comments").select("post_id").eq("id", commentId).maybeSingle();
+    if (commentRow?.post_id) await refreshRow(commentRow.post_id);
+  }, [fail, refreshRow, supabase]);
+  const reportComment = useCallback(async (commentId: string, reason: string) => {
+    if (!me) return need();
+    const { error } = await supabase.from("comment_reports").insert({ comment_id: commentId, reporter_id: me, reason: reason.slice(0, 300) });
+    if (error) return fail(error);
+    flash("Comment reported.");
+  }, [fail, flash, me, need, supabase]);
+  const blockUser = useCallback(async (blockedId: string) => {
+    if (!me) return need();
+    const { error } = await supabase.from("user_blocks").insert({ blocker_id: me, blocked_id: blockedId });
+    if (error) return fail(error);
+    flash("User blocked.");
+  }, [fail, flash, me, need, supabase]);
   const hide = useCallback((r: Row) => {
     const next = [...hidden, r.id];
     setHidden(next);
@@ -265,16 +329,16 @@ export default function DbFeed({ circleCard, discoverCard }: { circleCard?: Reac
   const remove = useCallback(async (r: Row) => { setOpenId(null); await run(supabase.from("posts").delete().eq("id", r.id)); }, [run, supabase]);
   const toggleComments = useCallback((r: Row) => run(supabase.from("posts").update({ comment_policy: r.comment_policy === "off" ? "everyone" : "off" }).eq("id", r.id)), [run, supabase]);
   const share = useCallback(async (r: Row) => {
-    const url = `${window.location.origin}/p/${r.id}`;
-    if (navigator.share) { try { await navigator.share({ title: r.title || "Maestra Vibe", url }); return; } catch { /* user cancelled */ } }
-    await navigator.clipboard?.writeText(url);
-    flash("Link copied");
-  }, [flash]);
+    setShareId(r.id);
+  }, []);
 
   const notHidden = useMemo(() => rows.filter((r) => !hidden.includes(r.id)), [rows, hidden]);
   const visible = useMemo(
-    () => notHidden.filter((r) => tab === "Following" ? r.user_id === me || following.includes(r.user_id) : true),
-    [notHidden, tab, me, following]
+    () => notHidden.filter((r) =>
+      !(hideOwnReposts && me && r.repost_of && r.user_id === me)
+      && (tab === "Following" ? r.user_id === me || following.includes(r.user_id) : true)
+    ),
+    [notHidden, tab, me, following, hideOwnReposts]
   );
   const feedRows = useMemo(() => diversifyFeed(visible), [visible]);
   const watchedIds = useMemo(
@@ -327,7 +391,9 @@ export default function DbFeed({ circleCard, discoverCard }: { circleCard?: Reac
         .order("created_at", { ascending: false })
         .range(start, start + POSTS_PER_PAGE - 1);
       if (pageError) throw pageError;
-      const page = (data ?? []) as unknown as Row[];
+      const page = ((data ?? []) as unknown as Row[]).filter((row) =>
+        !(hideOwnReposts && me && row.repost_of && row.user_id === me)
+      );
       postsPage.current += page.length;
       setHasMorePosts(page.length === POSTS_PER_PAGE);
 
@@ -351,7 +417,7 @@ export default function DbFeed({ circleCard, discoverCard }: { circleCard?: Reac
       loadingPostsPage.current = false;
       setLoadingMorePosts(false);
     }
-  }, [fail, hasMorePosts, rows, supabase]);
+  }, [fail, hasMorePosts, hideOwnReposts, me, rows, supabase]);
   const markShortWatched = useCallback((id: string) => {
     if (!id) return;
     const current = watched.key === watchedKey ? watched.ids : [];
@@ -365,21 +431,33 @@ export default function DbFeed({ circleCard, discoverCard }: { circleCard?: Reac
       flash("Log in to follow creators.");
       return;
     }
-    if (following.includes(row.user_id) || row.user_id === me) return;
-    const { error: followError } = await supabase.from("follows").insert({ follower_id: me, followed_id: row.user_id });
+    if (pendingFollowIds.includes(row.user_id) || row.user_id === me) return;
+    const isFollowing = following.includes(row.user_id);
+    setPendingFollowIds((current) => [...current, row.user_id]);
+    setFollowing((current) => isFollowing
+      ? current.filter((id) => id !== row.user_id)
+      : [...current, row.user_id]);
+    emitFollowChange({ followerId: me, followedId: row.user_id, following: !isFollowing });
+    const followQuery = isFollowing
+      ? supabase.from("follows").delete().eq("follower_id", me).eq("followed_id", row.user_id)
+      : supabase.from("follows").insert({ follower_id: me, followed_id: row.user_id });
+    const { error: followError } = await followQuery;
     if (followError) {
-      fail(followError);
-      return;
+      setFollowing((current) => isFollowing
+        ? [...current, row.user_id]
+        : current.filter((id) => id !== row.user_id));
+      emitFollowChange({ followerId: me, followedId: row.user_id, following: isFollowing });
+      setError(followError.message);
+    } else if (!isFollowing) {
+      const pushError = await sendActivityPush({ type: "follow", profileId: row.user_id });
+      if (pushError) setError(pushError);
     }
-    setFollowing((current) => [...current, row.user_id]);
-    const pushError = await sendActivityPush({ type: "follow", profileId: row.user_id });
-    if (pushError) setError(pushError);
-  }, [fail, flash, following, me, supabase]);
+    setPendingFollowIds((current) => current.filter((id) => id !== row.user_id));
+  }, [flash, following, me, pendingFollowIds, supabase]);
   const openShortComments = useCallback((row: Row) => setCommentsId(row.id), []);
   const closeCommentsSheet = useCallback(() => setCommentsId(null), []);
   const closeShorts = useCallback(() => setShorts(false), []);
   const noOp = useCallback(() => undefined, []);
-  const openComposer = () => window.dispatchEvent(new Event("mv:open-composer"));
   const open = rows.find((r) => r.id === openId) ?? null;
   const commentsRow = rows.find((r) => r.id === commentsId) ?? null;
   const closePost = useCallback(() => {
@@ -392,7 +470,7 @@ export default function DbFeed({ circleCard, discoverCard }: { circleCard?: Reac
   const saveOpen = useCallback(() => { if (open) void save(open); }, [open, save]);
   const repostOpen = useCallback(() => { if (open) void repost(open); }, [open, repost]);
   const shareOpen = useCallback(() => { if (open) void share(open); }, [open, share]);
-  const commentOpen = useCallback((body: string) => { if (open) void comment(open, body); }, [comment, open]);
+  const commentOpen = useCallback(async (body: string, parentId?: string) => { if (open) await comment(open, body, parentId); }, [comment, open]);
   const reportOpen = useCallback((reason: string) => { if (open) void report(open, reason); }, [open, report]);
   const hideOpen = useCallback(() => { if (open) hide(open); }, [hide, open]);
   const toggleCommentsOpen = useCallback(() => { if (open) void toggleComments(open); }, [open, toggleComments]);
@@ -457,21 +535,16 @@ export default function DbFeed({ circleCard, discoverCard }: { circleCard?: Reac
   return (
     <section ref={feedRef} data-mode="dark" aria-label="Community feed" className="mx-auto max-w-3xl space-y-3 px-0 py-3 sm:px-3 sm:py-5">
       {tab === "Following" && me ? (
-        <div className={`${card} flex items-center gap-2 p-3`}>
-          <button onClick={openComposer} className="h-11 flex-1 rounded-xl bg-[#1d1840] px-4 text-left text-sm text-[#a8a2c9] hover:bg-[#25205a]">What&apos;s your vibe today?</button>
-          <button onClick={openComposer} aria-label="Add photo" className="flex h-12 w-12 items-center justify-center rounded-full text-violet-500 hover:bg-white/10"><ImagePlus className="h-6 w-6" /></button>
-          <button onClick={openComposer} aria-label="Add video" className="flex h-12 w-12 items-center justify-center rounded-full text-pink-500 hover:bg-white/10"><Video className="h-6 w-6" /></button>
-        </div>
+        <StatusBar userId={me} />
       ) : tab === "Following" && !loading ? (
         <Link href="/login" className={`${card} block p-4 text-center text-base text-[#c9c4e8] hover:bg-white/5`}>Log in or sign up to share your vibe</Link>
       ) : null}
 
       {likeToast ? <p role="status" className="fixed bottom-24 left-1/2 z-[80] -translate-x-1/2 rounded-full border border-white/10 bg-[#211b3c] px-4 py-2 text-sm text-white shadow-xl">{likeToast}</p> : null}
-      <div className="sticky top-14 z-20 flex items-center gap-2 rounded-b-xl border-b border-white/[0.06] bg-[#07061a] px-2 py-2">
-        <div className="flex flex-1 gap-1 rounded-full bg-[#110f2e] p-1" role="tablist" aria-label="Feed sections">
-          {TABS.map((t) => <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className={`h-10 flex-1 rounded-full text-sm font-medium ${tab === t ? "bg-linear-to-r from-[#7c3aed] to-[#2563eb] text-white shadow" : "text-[#c9c4e8]"}`}>{t}</button>)}
+      <div className="pointer-events-none fixed left-1/2 top-[calc(env(safe-area-inset-top)+3.75rem)] z-[35] -translate-x-1/2">
+        <div className="pointer-events-auto flex rounded-full border border-white/10 bg-black/35 p-1 shadow-lg backdrop-blur-md" role="tablist" aria-label="Feed sections">
+          {TABS.map((t) => <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className={`relative h-11 min-w-[6.25rem] rounded-full px-4 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 ${tab === t ? "bg-white/15 text-white" : "text-white/70"}`}>{t}{tab === t ? <span className="absolute bottom-1 left-1/2 h-0.5 w-5 -translate-x-1/2 rounded-full bg-gradient-to-r from-violet-400 to-blue-400" /> : null}</button>)}
         </div>
-        {tab === "Following" ? <button onClick={() => openShorts()} className={`flex h-11 items-center gap-2 rounded-full px-4 text-sm font-semibold text-white ${BRAND}`}><Clapperboard className="h-5 w-5" aria-hidden="true" />Shorts</button> : null}
       </div>
 
       {tab === "For You" ? (
@@ -492,6 +565,8 @@ export default function DbFeed({ circleCard, discoverCard }: { circleCard?: Reac
           onFollow={followShortAuthor}
           onSave={save}
           followingIds={following}
+          pendingFollowIds={pendingFollowIds}
+          onTabChange={(next) => setTab(next)}
         />
       ) : null}
 
@@ -513,13 +588,12 @@ export default function DbFeed({ circleCard, discoverCard }: { circleCard?: Reac
         return (
           <div key={r.id} data-feed-post className="space-y-3 [content-visibility:auto] [contain-intrinsic-size:auto_620px]">
           <article className={card}>
-            <div className="h-1 w-full" style={{ background: `linear-gradient(90deg, ${meta.color}, #8b5cf6, #3b82f6)` }} />
             <div className="p-3 sm:p-3.5">
             <header className="mb-2 flex items-center gap-3">
                 <Link href={`/${a.username}`}><Avatar p={a} size="h-12 w-12" /></Link>
                 <div className="min-w-0 flex-1">
                   <Link href={`/${a.username}`} className="block truncate text-base font-semibold hover:underline">{a.name || a.username}</Link>
-                  <p className="truncate text-sm text-[#a8a2c9]">@{a.username} · {ago(r.created_at)}{r.repost_of ? " · reposted" : ""}</p>
+                  <p className="truncate text-sm text-[#a8a2c9]">@{a.username}{r.repost_of && r.original ? ` · reposted @${r.original.profiles.username}` : ""} · {ago(r.created_at)}</p>
                 </div>
                 <span className="flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold" style={{ background: `${meta.color}22`, color: meta.color }}><meta.Icon className="h-4 w-4" aria-hidden="true" />{meta.label}</span>
               </header>
@@ -625,18 +699,23 @@ export default function DbFeed({ circleCard, discoverCard }: { circleCard?: Reac
       })}
       </div>
 
-      {shorts ? <ShortsViewer rows={shortsViewerRows} me={me} initialId={initialShortId} initialIndex={initialShortIndex} likeOverrides={likeOverrides} likePopId={likePopId} onClose={closeShorts} onVibe={vibe} onOpen={openShortComments} onShare={share} onWatch={markShortWatched} onNearEnd={loadMorePosts} loadingMore={loadingMorePosts} hasMore={hasMorePosts} onFollow={followShortAuthor} onSave={save} followingIds={following} /> : null}
+      {shorts ? <ShortsViewer rows={shortsViewerRows} me={me} initialId={initialShortId} initialIndex={initialShortIndex} likeOverrides={likeOverrides} likePopId={likePopId} onClose={closeShorts} onVibe={vibe} onOpen={openShortComments} onShare={share} onWatch={markShortWatched} onNearEnd={loadMorePosts} loadingMore={loadingMorePosts} hasMore={hasMorePosts} onFollow={followShortAuthor} onSave={save} followingIds={following} pendingFollowIds={pendingFollowIds} onTabChange={(next) => setTab(next)} /> : null}
       {open ? (
         <PostViewer
           key={open.id} row={open} me={me} initialCommentsOpen={openComments} likeOverride={likeOverrides[open.id]} likePop={likePopId === open.id} onClose={closePost}
           onReact={reactOpen} onSave={saveOpen} onRepost={repostOpen} onShare={shareOpen}
           onComment={commentOpen} onReport={reportOpen} onHide={hideOpen}
+          onLikeComment={likeComment} onPinComment={pinComment} onReportComment={reportComment} onBlockUser={blockUser}
           onToggleComments={toggleCommentsOpen} onDelete={deleteOpen}
         />
       ) : null}
       {commentsRow ? (
-        <CommentsSheet key={commentsRow.id} row={commentsRow} me={me} onClose={closeCommentsSheet} onComment={(body) => void comment(commentsRow, body)} />
+        <CommentsSheet key={commentsRow.id} row={commentsRow} me={me} onClose={closeCommentsSheet} onComment={(body, parentId) => comment(commentsRow, body, parentId)} onLikeComment={likeComment} onPinComment={pinComment} onReportComment={reportComment} onBlockUser={blockUser} />
       ) : null}
+      {shareId ? (() => {
+        const shareRow = rows.find((row) => row.id === shareId);
+        return shareRow ? <ShareSheet postId={shareRow.id} sharePolicy={shareRow.share_policy} onClose={() => setShareId(null)} /> : null;
+      })() : null}
     </section>
   );
 }

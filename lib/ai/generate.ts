@@ -1,4 +1,4 @@
-export type AiTask = "bio" | "caption";
+export type AiTask = "bio" | "caption" | "hashtags" | "status" | "alt";
 
 export type AiContext = {
   name?: string;
