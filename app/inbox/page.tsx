@@ -1302,6 +1302,8 @@ export default function InboxPage() {
   const closeGroupDialog = useCallback(() => setGroupDialogOpen(false), []);
   const closeForwardDialog = useCallback(() => setForwardingMessage(null), []);
   const closeGroupManagement = useCallback(() => setGroupManagementOpen(false), []);
+  const closeChat = useCallback(() => setSelectedConversationId(null), []);
+  useOverlayHistory(closeChat, Boolean(selectedConversationId));
   useOverlayHistory(closeGroupDialog, groupDialogOpen);
   useOverlayHistory(closeForwardDialog, Boolean(forwardingMessage));
   useOverlayHistory(closeGroupManagement, groupManagementOpen);
@@ -1310,7 +1312,7 @@ export default function InboxPage() {
 
   return (
     <>
-    <main className="mx-auto flex h-[calc(100dvh-5rem)] max-w-7xl overflow-hidden border-x border-white/10 bg-[#07061a] text-zinc-100 md:h-dvh">
+    <main className="mx-auto flex h-[calc(100dvh-7.5rem)] max-w-7xl overflow-hidden border-x border-white/10 bg-[#07061a] text-zinc-100 md:h-dvh">
       <aside className={`flex w-full shrink-0 flex-col border-r border-white/10 bg-[#0e0b20] sm:w-[340px] lg:w-[390px] ${selectedConversationId ? "hidden sm:flex" : "flex"}`}>
         <header className="border-b border-white/10 px-4 pb-4 pt-5">
           <div className="mb-4 flex items-center justify-between">
