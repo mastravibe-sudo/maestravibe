@@ -169,7 +169,7 @@ export default function CommentsSheet({ row, me, onClose, onComment, onLikeComme
             {replyTo ? <div className="mb-2 flex items-center justify-between rounded-lg bg-violet-500/10 px-3 py-2 text-xs text-violet-200"><span>Replying to comment</span><button type="button" onClick={() => setReplyTo(null)} className="min-h-11 px-2">Cancel</button></div> : null}
             {tray === "emoji" ? <div className="mb-2 grid max-h-28 grid-cols-8 gap-1 overflow-y-auto rounded-lg bg-[#1d1840] p-2 text-xl">{EMOJIS.map((emoji) => <button key={emoji} onClick={() => updateDraft(draft + emoji)} className="rounded hover:bg-white/10">{emoji}</button>)}</div> : null}
             {tray === "sticker" ? (
-              <div className="mb-2 grid grid-cols-4 gap-2 rounded-lg bg-[#1d1840] p-2">
+              <div className="mb-2 grid max-h-44 grid-cols-4 gap-2 overflow-y-auto rounded-lg bg-[#1d1840] p-2">
                 {STICKERS.map((sticker) => (
                   <button key={sticker.id} onClick={() => void send(stickerToken(sticker.id))} className="rounded p-1 hover:bg-white/10" aria-label={sticker.label}>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
