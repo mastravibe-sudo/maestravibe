@@ -332,7 +332,7 @@ function ShortsViewer({ rows, me, initialId, initialIndex, onClose, onVibe, onOp
             });
             if (bestRatio >= 0.6 && bestIndex !== activeIndexRef.current) goTo(bestIndex);
           }}
-          className={`h-full snap-y snap-mandatory overflow-y-scroll overscroll-contain touch-none ${inline ? "" : "h-dvh"}`}
+          className={`h-full snap-y snap-mandatory overflow-y-scroll overscroll-contain touch-pan-y ${inline ? "" : "h-dvh"}`}
         >
           {playableRows.map(({ row, slot }) => {
             const shown = row.original ?? row;
