@@ -215,7 +215,7 @@ function ShortsViewer({ rows, me, initialId, initialIndex, onClose, onVibe, onOp
       onTabChange?.(deltaX > 0 ? "Following" : "For You");
       return;
     }
-    if (Math.abs(deltaY) >= 40) goTo(activeIndexRef.current + (deltaY > 0 ? 1 : -1));
+    // vertical swipe: browser scroll-snap handles it
   };
 
   const togglePlayback = () => {
