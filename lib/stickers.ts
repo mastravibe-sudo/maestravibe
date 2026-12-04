@@ -1,3 +1,4 @@
+import stickerIndex from "./sticker-index.json";
 // path: maestra-vibe/lib/stickers.ts  (NEW file)
 // Comments ke stickers (apne bane hue SVG, koi copyright nahi) aur emoji list.
 // Sticker comment ki body mein "::sticker:<id>::" ke tor par save hota hai.
@@ -53,6 +54,8 @@ export const EMOJIS = "😀 😂 🥹 😍 🥰 😎 🤩 😭 😅 😉 🙏 �
 
 export const stickerToken = (id: string) => `::sticker:${id}::`;
 export const stickerOf = (body: string) => {
-  const m = /^::sticker:([a-z]+)::$/.exec(body.trim());
+  const m = /^::sticker:([a-z0-9_-]+)::$/.exec(body.trim());
   return m ? STICKERS.find((s) => s.id === m[1]) ?? null : null;
 };
+
+export const STICKERS: { id: string; label: string; src: string; category?: string }[] = [...BASE_STICKERS, ...stickerIndex];
