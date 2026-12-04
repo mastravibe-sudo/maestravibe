@@ -1,12 +1,22 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { subscribeToWebPush } from "@/lib/push/subscribe";
 
 export default function PushSubscriptionControl({ enabled }: { enabled: boolean }) {
   const [busy, setBusy] = useState(false);
   const [activeHere, setActiveHere] = useState<boolean | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
+    navigator.serviceWorker.ready
+      .then((registration) => registration.pushManager.getSubscription())
+      .then((subscription) => { if (!cancelled) setActiveHere(Boolean(subscription)); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
 
   const manage = async () => {
     setBusy(true);
