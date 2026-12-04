@@ -165,7 +165,7 @@ function DrawerLink({
   onClose: () => void;
 }) {
   return (
-    <Link href={href} onClick={onClose} className="flex min-h-12 items-center gap-3 rounded-xl px-3 text-sm font-medium text-[#e4e0f5] hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300">
+    <Link href={href} onClick={() => { window.setTimeout(onClose, 250); }} className="flex min-h-12 items-center gap-3 rounded-xl px-3 text-sm font-medium text-[#e4e0f5] hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300">
       <span className="[&>svg]:h-5 [&>svg]:w-5 text-violet-300">{icon}</span>{label}
     </Link>
   );
