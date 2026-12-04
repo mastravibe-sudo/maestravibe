@@ -12,6 +12,7 @@ import PermissionOnboarding from "@/components/PermissionOnboarding";
 import { subscribeWithRecovery } from "@/lib/supabase/realtime";
 import AccountDrawer from "@/components/AccountDrawer";
 import PostComposer from "@/components/PostComposer";
+import PushPromptItem from "@/components/PushPromptItem";
 import { OfflineBanner } from "@/components/SharedStates";
 import { SITE_URL } from "@/lib/site";
 
@@ -224,6 +225,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 <SidebarLink href="/get-app" pathname={pathname} icon={<Download />} label="Install App" />
               </SidebarGroup>
               <SidebarGroup title="App">
+                <PushPromptItem />
                 <button type="button" onClick={() => void shareApp()} className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-sm text-[#d7d2ef] hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300"><Share2 className="h-5 w-5 text-violet-300" />Share App</button>
               </SidebarGroup>
               <SidebarGroup title="Settings">
