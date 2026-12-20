@@ -52,8 +52,8 @@ const PLATFORMS: PlatformConfig[] = [
     label: "Threads",
     icon: AtSign,
     iconClass: "text-slate-200",
-    enabled: false,
-    emptyText: "Threads connection is coming soon.",
+    enabled: true,
+    emptyText: "No Threads account connected yet.",
   },
   {
     provider: "tiktok",
