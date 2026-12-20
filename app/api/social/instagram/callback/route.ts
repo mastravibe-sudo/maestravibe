@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { consumeOAuthState } from "@/lib/social/oauth-state";
 import { encryptSocialToken } from "@/lib/social/crypto";
+import { getSocialRedirectUri } from "@/lib/social/providers";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -160,6 +161,7 @@ export async function GET(request: Request) {
       requiredEnv("META_APP_SECRET")
     );
     exchangeUrl.searchParams.set("code", code);
+    exchangeUrl.searchParams.set("redirect_uri", getSocialRedirectUri("instagram"));
 
     const exchangeResponse = await fetch(exchangeUrl.toString(), {
       method: "GET",
