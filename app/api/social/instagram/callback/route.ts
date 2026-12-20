@@ -274,8 +274,6 @@ export async function GET(request: Request) {
       "instagram_manage_comments",
       "instagram_manage_messages",
       "instagram_manage_insights",
-      "ads_management",
-      "ads_read",
     ];
 
     const rows = Array.from(accounts.entries()).map(
