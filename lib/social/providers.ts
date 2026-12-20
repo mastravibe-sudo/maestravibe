@@ -122,9 +122,7 @@ export function getSocialAuthorization(
       endpoint = "https://www.tiktok.com/v2/auth/authorize/";
       scopes = [
         "user.info.basic",
-        "video.list",
         "video.upload",
-        "video.publish",
       ];
 
       params.set("client_key", requiredEnv("TIKTOK_CLIENT_KEY"));
