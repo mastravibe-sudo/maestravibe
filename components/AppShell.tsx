@@ -1,6 +1,8 @@
 // path: maestra-vibe/components/AppShell.tsx  (poori file replace karo)
 "use client";
 
+import { BarChart3 } from "lucide-react";
+import ViewTracker from "@/components/ViewTracker";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { usePathname } from "next/navigation";
@@ -36,10 +38,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [activityToast, setActivityToast] = useState<ActivityToast | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [composerOpen, setComposerOpen] = useState(false);
+  const [sharedIntent, setSharedIntent] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const [appUpdate, setAppUpdate] = useState<{ versionName: string; title: string; notes: string } | null>(null);
   const reservedRoutes = new Set(["login", "notifications", "friends", "inbox", "market", "discover", "settings", "search", "admin", "account-access", "p"]);
   const routeParts = pathname.split("/").filter(Boolean);
   const profileRoute = routeParts.length === 1 && !reservedRoutes.has(routeParts[0]);
-  const standalone = pathname.startsWith("/admin");
+  const legalPage = pathname === "/terms" || pathname === "/privacy";
+  const standalone = pathname.startsWith("/admin") || legalPage;
   const hideAppChrome = pathname === "/login" || standalone;
   const { notificationCounts, unreadMessages } = useUnreadCounts(userId);
 
@@ -125,6 +131,34 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     window.addEventListener("mv:open-composer", openComposer);
     return () => window.removeEventListener("mv:open-composer", openComposer);
   }, []);
+  useEffect(() => {
+    if (!ready || !userId || standalone) return;
+
+    const url = new URL(window.location.href);
+    const incomingShareType = url.searchParams.get("share");
+    if (url.searchParams.get("source") !== "share" ||
+        !["video", "link"].includes(incomingShareType || "")) return;
+
+    const incomingShareError = url.searchParams.get("shareError");
+
+    const timer = window.setTimeout(() => {
+      setSharedIntent(true);
+      setShareError(incomingShareError);
+      setComposerOpen(true);
+
+      url.searchParams.delete("source");
+      url.searchParams.delete("share");
+      url.searchParams.delete("shareError");
+
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `${url.pathname}${url.search}${url.hash}`
+      );
+    }, 0);
+
+    return () => window.clearTimeout(timer);
+  }, [ready, userId, standalone]);
 
   useEffect(() => {
     if (standalone) return;
@@ -198,6 +232,25 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     }
   };
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const fromApp = document.referrer.startsWith("android-app://online.maestravibe.app");
+    if (params.get("source") !== "twa" && !fromApp) return;
+    const versionParam = params.get("appVersion");
+    if (!versionParam || !/^\d+$/.test(versionParam)) return;
+    const installedVersion = Number(versionParam);
+    if (!Number.isSafeInteger(installedVersion) || installedVersion < 1) return;
+    let cancelled = false;
+    fetch("/app-update.json", { cache: "no-store" })
+      .then((response) => response.ok ? response.json() : null)
+      .then((data) => {
+        if (!cancelled && data && Number(data.versionCode) > installedVersion) {
+          setAppUpdate({ versionName: String(data.versionName), title: String(data.title), notes: String(data.notes) });
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
   return (
     <CurrentUserContext.Provider value={{ userId, profile, setProfile, ready, profileReady }}>
       {hideAppChrome ? children : <>
@@ -229,6 +282,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 <button type="button" onClick={() => void shareApp()} className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-sm text-[#d7d2ef] hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300"><Share2 className="h-5 w-5 text-violet-300" />Share App</button>
               </SidebarGroup>
               <SidebarGroup title="Settings">
+                <SidebarLink href="/dashboard" pathname={pathname} icon={<BarChart3 />} label="Dashboard" />
                 <SidebarLink href="/settings" pathname={pathname} icon={<Settings />} label="Settings" />
               </SidebarGroup>
             </nav>
@@ -243,7 +297,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 {profile?.avatar_url ? <img src={profile.avatar_url} alt="" className="h-full w-full object-cover" /> : (profile?.name || profile?.username || "M").slice(0, 1).toUpperCase()}
               </button>
             </header>
-            <main className={`min-h-[calc(100dvh-3.5rem)] pb-20 md:pb-6 ${pathname === "/inbox" ? "overflow-hidden" : ""}`}>{children}</main>
+            <main className={`min-h-[calc(100dvh-3.5rem)] pb-20 md:pb-6 ${pathname === "/inbox" ? "overflow-hidden" : ""}`}>
+              {appUpdate ? <section className="mx-3 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-violet-400/30 bg-violet-500/10 p-4 sm:mx-5"><div className="min-w-0 flex-1"><p className="font-semibold text-white">{appUpdate.title} is available</p><p className="mt-1 text-xs text-violet-200">Version {appUpdate.versionName} · {appUpdate.notes}</p></div><a href="/downloads/maestra-vibe.apk" download className="inline-flex min-h-10 items-center rounded-full bg-violet-600 px-4 text-sm font-semibold text-white">Update now</a></section> : null}
+              <ViewTracker />{children}{pathname === "/" ? <footer className="mx-auto mt-10 flex w-full max-w-4xl flex-wrap items-center justify-between gap-3 border-t border-white/10 px-4 py-6 text-xs text-slate-400"><span>© Maestra Vibe</span><nav aria-label="Legal"><Link href="/terms" className="hover:text-white">Terms of Service</Link><Link href="/privacy" className="ml-4 hover:text-white">Privacy Policy</Link></nav></footer> : null}</main>
           </div>
         </div>
         <nav aria-label="Main navigation" className="fixed inset-x-0 bottom-0 z-40 grid h-16 grid-cols-5 border-t border-white/[0.06] bg-[#110f2e]/95 px-2 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden">
@@ -252,7 +308,22 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           {nav.slice(2).map(({ href, label, Icon }) => <Link key={href} href={href} aria-label={href === "/inbox" && visibleUnreadMessages ? `Inbox, ${visibleUnreadMessages} unread` : label} className={`relative flex flex-col items-center justify-center gap-1 text-[10px] ${pathname === href || (label === "Profile" && profileRoute) ? "text-white" : "text-slate-400"}`}><span className="relative"><Icon className="h-5 w-5" />{href === "/inbox" ? <CountBadge count={visibleUnreadMessages} /> : null}</span>{label}</Link>)}
         </nav>
         <AccountDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} profile={profile} userId={userId} />
-        {userId && composerOpen ? <PostComposer me={userId} onClose={() => setComposerOpen(false)} onPublished={() => { setComposerOpen(false); window.dispatchEvent(new Event("mv:post-published")); }} /> : null}
+        {userId && composerOpen ? <PostComposer
+          me={userId}
+          sharedIntent={sharedIntent}
+          shareError={shareError}
+          onClose={() => {
+            setComposerOpen(false);
+            setSharedIntent(false);
+            setShareError(null);
+          }}
+          onPublished={() => {
+            setComposerOpen(false);
+            setSharedIntent(false);
+            setShareError(null);
+            window.dispatchEvent(new Event("mv:post-published"));
+          }}
+        /> : null}
       </>}
       {activityToast && activityToast.userId === userId && !standalone ? (
         <div className="fixed bottom-20 right-4 z-[60] flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-2xl border border-white/15 bg-linear-to-r from-violet-600 to-pink-500 px-4 py-3 text-sm font-medium text-white shadow-xl md:bottom-5">
