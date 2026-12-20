@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Bell, CircleHelp, Database, Globe2, Info, LogOut, Palette, Shield, UserRound } from "lucide-react";
 import PushSubscriptionControl from "@/components/PushSubscriptionControl";
+import SocialAccountsSettings from "@/components/SocialAccountsSettings";
 import { useCurrentUser } from "@/components/CurrentUserContext";
 import { createClient } from "@/lib/supabase/client";
 import { clearCachedChatHistory } from "@/lib/inbox/local-store";
@@ -86,6 +87,7 @@ export default function SettingsPage() {
       </header>
       {error ? <p role="alert" className="rounded-xl border border-pink-400/20 bg-pink-400/10 p-3 text-sm text-pink-100">{error}</p> : null}
       {notice ? <p role="status" className="rounded-xl border border-violet-300/15 bg-violet-500/10 p-3 text-sm text-violet-200">{notice}</p> : null}
+      {userId ? <SocialAccountsSettings /> : null}
       <Link href={profile ? `/${profile.username}?edit=1` : "/login"} className={`${row} hover:bg-white/[0.04]`}>
         <UserRound className="h-5 w-5 text-violet-300" /><span className="flex-1">Account &amp; Privacy</span><span aria-hidden="true">›</span>
       </Link>
