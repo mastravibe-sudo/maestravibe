@@ -336,6 +336,16 @@ export async function GET(request: Request) {
     return settingsRedirect(request, "connected", returnPath);
   } catch (error) {
     console.error("[instagram-callback] failed at stage:", stage, "-", error instanceof Error ? error.message : "unknown error");
-    return settingsRedirect(request, "connection-failed", returnPath);
+    const failed = settingsRedirect(request, "connection-failed", returnPath);
+    const failedUrl = new URL(failed.headers.get("location") as string);
+    failedUrl.searchParams.set("stage", stage);
+    failedUrl.searchParams.set(
+      "detail",
+      (error instanceof Error ? error.message : "unknown error").slice(0, 200)
+    );
+    const failedResponse = NextResponse.redirect(failedUrl);
+    failedResponse.headers.set("Cache-Control", "no-store");
+    failedResponse.headers.set("Referrer-Policy", "no-referrer");
+    return failedResponse;
   }
 }
