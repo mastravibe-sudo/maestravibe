@@ -60,8 +60,8 @@ const PLATFORMS: PlatformConfig[] = [
     label: "TikTok",
     icon: Music2,
     iconClass: "text-cyan-300",
-    enabled: false,
-    emptyText: "TikTok connection is coming soon.",
+    enabled: true,
+    emptyText: "No TikTok account connected yet.",
   },
   {
     provider: "google",
