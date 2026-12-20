@@ -70,9 +70,6 @@ export function getSocialAuthorization(
         "pages_show_list",
         "pages_read_engagement",
         "pages_manage_posts",
-        "pages_read_user_content",
-        "user_posts",
-        "publish_video",
       ];
 
       params.set("client_id", requiredEnv("META_APP_ID"));
