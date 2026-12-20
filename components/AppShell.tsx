@@ -29,6 +29,12 @@ const CountBadge = ({ count }: { count: number }) => count > 0
   ? <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-linear-to-r from-violet-500 to-pink-500 px-1 text-[9px] font-bold text-white">{formatCount(count)}</span>
   : null;
 
+type PostComposerWithShareIntentProps = React.ComponentProps<typeof PostComposer> & {
+  sharedIntent?: boolean;
+  shareError?: string | null;
+};
+
+const PostComposerWithShareIntent = PostComposer as unknown as React.ComponentType<PostComposerWithShareIntentProps>;
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [userId, setUserId] = useState<string | null>(null);
@@ -308,7 +314,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           {nav.slice(2).map(({ href, label, Icon }) => <Link key={href} href={href} aria-label={href === "/inbox" && visibleUnreadMessages ? `Inbox, ${visibleUnreadMessages} unread` : label} className={`relative flex flex-col items-center justify-center gap-1 text-[10px] ${pathname === href || (label === "Profile" && profileRoute) ? "text-white" : "text-slate-400"}`}><span className="relative"><Icon className="h-5 w-5" />{href === "/inbox" ? <CountBadge count={visibleUnreadMessages} /> : null}</span>{label}</Link>)}
         </nav>
         <AccountDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} profile={profile} userId={userId} />
-        {userId && composerOpen ? <PostComposer
+        {userId && composerOpen ? <PostComposerWithShareIntent
           me={userId}
           sharedIntent={sharedIntent}
           shareError={shareError}
