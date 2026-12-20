@@ -1,7 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Camera, Loader2, RefreshCw } from "lucide-react";
+import {
+  AtSign,
+  Camera,
+  Loader2,
+  Music2,
+  PlayCircle,
+  RefreshCw,
+  ThumbsUp,
+} from "lucide-react";
 
 type SocialAccount = {
   id: string;
@@ -13,10 +21,114 @@ type SocialAccount = {
   connected_at: string;
 };
 
+type PlatformConfig = {
+  provider: string;
+  label: string;
+  icon: typeof Camera;
+  iconClass: string;
+  enabled: boolean;
+  emptyText: string;
+};
+
+const PLATFORMS: PlatformConfig[] = [
+  {
+    provider: "instagram",
+    label: "Instagram",
+    icon: Camera,
+    iconClass: "text-pink-300",
+    enabled: true,
+    emptyText: "No Instagram account connected yet.",
+  },
+  {
+    provider: "facebook",
+    label: "Facebook Pages",
+    icon: ThumbsUp,
+    iconClass: "text-blue-300",
+    enabled: true,
+    emptyText: "No Facebook Page connected yet.",
+  },
+  {
+    provider: "threads",
+    label: "Threads",
+    icon: AtSign,
+    iconClass: "text-slate-200",
+    enabled: false,
+    emptyText: "Threads connection is coming soon.",
+  },
+  {
+    provider: "tiktok",
+    label: "TikTok",
+    icon: Music2,
+    iconClass: "text-cyan-300",
+    enabled: false,
+    emptyText: "TikTok connection is coming soon.",
+  },
+  {
+    provider: "google",
+    label: "YouTube",
+    icon: PlayCircle,
+    iconClass: "text-red-300",
+    enabled: false,
+    emptyText: "YouTube connection is coming soon.",
+  },
+];
+
+type Notice = { tone: "ok" | "error"; text: string };
+
+function buildNotice(params: URLSearchParams): Notice | null {
+  const result = params.get("social");
+  if (!result) return null;
+
+  const provider = params.get("provider");
+  const platform =
+    PLATFORMS.find((item) => item.provider === provider)?.label ?? "Social";
+  const stage = params.get("stage");
+  const detail = params.get("detail");
+
+  switch (result) {
+    case "connected":
+      return { tone: "ok", text: `${platform} connected successfully.` };
+    case "cancelled":
+      return { tone: "error", text: `${platform} connection was cancelled.` };
+    case "no-instagram-assets":
+      return {
+        tone: "error",
+        text: "No Instagram professional account was shared. Please try again and select an account.",
+      };
+    case "no-facebook-pages":
+      return {
+        tone: "error",
+        text: "No Facebook Page was shared. Please try again and select at least one Page.",
+      };
+    case "account-not-approved":
+      return {
+        tone: "error",
+        text: "Your Maestra Vibe account must be approved before connecting social accounts.",
+      };
+    case "invalid-state":
+    case "invalid-callback":
+      return {
+        tone: "error",
+        text: `${platform} connection expired or was invalid. Please try again.`,
+      };
+    case "connection-failed":
+      return {
+        tone: "error",
+        text:
+          `${platform} connection failed` +
+          (stage ? ` (step: ${stage})` : "") +
+          (detail ? `: ${detail}` : "."),
+      };
+    default:
+      return null;
+  }
+}
+
 export default function SocialAccountsSettings() {
   const [accounts, setAccounts] = useState<SocialAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
 
   const loadAccounts = useCallback(async () => {
     setLoading(true);
@@ -47,9 +159,15 @@ export default function SocialAccountsSettings() {
     void loadAccounts();
   }, [loadAccounts]);
 
-  const instagramAccounts = accounts.filter(
-    (account) => account.provider === "instagram"
-  );
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const found = buildNotice(params);
+
+    if (found) {
+      setNotice(found);
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, []);
 
   return (
     <section className="rounded-xl border border-white/[0.06] bg-[#110f2e] p-4">
@@ -77,73 +195,115 @@ export default function SocialAccountsSettings() {
         </button>
       </div>
 
-      <div className="mt-4 rounded-xl border border-white/[0.06] bg-black/10 p-3">
-        <div className="flex items-center gap-3">
-          <Camera className="h-5 w-5 text-pink-300" />
-
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold">Instagram</p>
-            <p className="text-xs text-[#a8a2c9]">
-              {loading
-                ? "Checking connection..."
-                : `${instagramAccounts.length} account(s) connected`}
-            </p>
-          </div>
-
-          <span className="rounded-full border border-white/10 px-2 py-1 text-[10px] text-[#c4bce4]">
-            {instagramAccounts.some((account) => account.status === "active")
-              ? "Connected"
-              : "Not connected"}
-          </span>
-        </div>
-
-        {instagramAccounts.map((account) => (
-          <div
-            key={account.id}
-            className="mt-3 flex items-center gap-3 border-t border-white/[0.06] pt-3"
-          >
-            {account.avatar_url ? (
-              <img
-                src={account.avatar_url}
-                alt=""
-                className="h-9 w-9 rounded-full object-cover"
-              />
-            ) : (
-              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-white/5">
-                <Camera className="h-4 w-4 text-pink-300" />
-              </div>
-            )}
-
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm text-white">
-                {account.username ? `@${account.username}` : account.account_name}
-              </p>
-              <p className="text-xs text-[#a8a2c9]">
-                {account.status === "active" ? "Active connection" : account.status}
-              </p>
-            </div>
-          </div>
-        ))}
-
-        {!loading && !instagramAccounts.length ? (
-          <p className="mt-3 text-xs text-[#a8a2c9]">
-            No Instagram account connected yet.
-          </p>
-        ) : null}
-
-        {error ? (
-          <p role="alert" className="mt-3 text-xs text-pink-200">
-            {error}
-          </p>
-        ) : null}
-
-        <a
-          href="/api/social/instagram/connect"
-          className="mt-4 flex min-h-11 w-full items-center justify-center rounded-lg bg-linear-to-r from-[#7c3aed] to-[#db2777] px-4 text-sm font-semibold text-white hover:opacity-90"
+      {notice ? (
+        <p
+          role="status"
+          className={`mt-4 rounded-lg border px-3 py-2 text-xs ${
+            notice.tone === "ok"
+              ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-200"
+              : "border-pink-400/30 bg-pink-400/10 text-pink-200"
+          }`}
         >
-          Connect Instagram
-        </a>
-      </div>
+          {notice.text}
+        </p>
+      ) : null}
+
+      {error ? (
+        <p role="alert" className="mt-3 text-xs text-pink-200">
+          {error}
+        </p>
+      ) : null}
+
+      {PLATFORMS.map((platform) => {
+        const Icon = platform.icon;
+        const platformAccounts = accounts.filter(
+          (account) => account.provider === platform.provider
+        );
+        const isConnected = platformAccounts.some(
+          (account) => account.status === "active"
+        );
+
+        return (
+          <div
+            key={platform.provider}
+            className="mt-4 rounded-xl border border-white/[0.06] bg-black/10 p-3"
+          >
+            <div className="flex items-center gap-3">
+              <Icon className={`h-5 w-5 ${platform.iconClass}`} />
+
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold">{platform.label}</p>
+                <p className="text-xs text-[#a8a2c9]">
+                  {loading
+                    ? "Checking connection..."
+                    : `${platformAccounts.length} account(s) connected`}
+                </p>
+              </div>
+
+              <span className="rounded-full border border-white/10 px-2 py-1 text-[10px] text-[#c4bce4]">
+                {isConnected ? "Connected" : "Not connected"}
+              </span>
+            </div>
+
+            {platformAccounts.map((account) => (
+              <div
+                key={account.id}
+                className="mt-3 flex items-center gap-3 border-t border-white/[0.06] pt-3"
+              >
+                {account.avatar_url ? (
+                  <img
+                    src={account.avatar_url}
+                    alt=""
+                    className="h-9 w-9 rounded-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-9 w-9 items-center justify-center rounded-full bg-white/5">
+                    <Icon className={`h-4 w-4 ${platform.iconClass}`} />
+                  </div>
+                )}
+
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm text-white">
+                    {account.username
+                      ? `@${account.username}`
+                      : account.account_name}
+                  </p>
+                  <p className="text-xs text-[#a8a2c9]">
+                    {account.status === "active"
+                      ? "Active connection"
+                      : account.status}
+                  </p>
+                </div>
+              </div>
+            ))}
+
+            {!loading && !platformAccounts.length ? (
+              <p className="mt-3 text-xs text-[#a8a2c9]">
+                {platform.emptyText}
+              </p>
+            ) : null}
+
+            {platform.enabled ? (
+              <a
+                href={`/api/social/${platform.provider}/connect`}
+                className="mt-4 flex min-h-11 w-full items-center justify-center rounded-lg bg-linear-to-r from-[#7c3aed] to-[#db2777] px-4 text-sm font-semibold text-white hover:opacity-90"
+              >
+                {platformAccounts.length
+                  ? `Reconnect ${platform.label}`
+                  : `Connect ${platform.label}`}
+              </a>
+            ) : (
+              <button
+                type="button"
+                disabled
+                className="mt-4 flex min-h-11 w-full cursor-not-allowed items-center justify-center rounded-lg border border-white/10 px-4 text-sm font-semibold text-[#a8a2c9] opacity-60"
+              >
+                Coming soon
+              </button>
+            )}
+          </div>
+        );
+      })}
     </section>
   );
 }
