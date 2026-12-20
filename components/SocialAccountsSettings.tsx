@@ -129,6 +129,9 @@ export default function SocialAccountsSettings() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [tiktokFiles, setTiktokFiles] = useState<Record<string, File | null>>({});
+  const [tiktokUploadingAccountId, setTiktokUploadingAccountId] = useState<string | null>(null);
+  const [tiktokUploadMessages, setTiktokUploadMessages] = useState<Record<string, Notice>>({});
 
   const loadAccounts = useCallback(async () => {
     setLoading(true);
@@ -169,6 +172,109 @@ export default function SocialAccountsSettings() {
     }
   }, []);
 
+  async function uploadTikTokDraft(accountId: string) {
+    const file = tiktokFiles[accountId];
+
+    if (!file) {
+      setTiktokUploadMessages((previous) => ({
+        ...previous,
+        [accountId]: { tone: "error", text: "Choose a video first." },
+      }));
+      return;
+    }
+
+    const allowedTypes = ["video/mp4", "video/webm", "video/quicktime"];
+
+    if (!allowedTypes.includes(file.type)) {
+      setTiktokUploadMessages((previous) => ({
+        ...previous,
+        [accountId]: {
+          tone: "error",
+          text: "Choose an MP4, WebM, or MOV video.",
+        },
+      }));
+      return;
+    }
+
+    if (file.size === 0 || file.size > 4 * 1024 * 1024) {
+      setTiktokUploadMessages((previous) => ({
+        ...previous,
+        [accountId]: {
+          tone: "error",
+          text: "Video must be no larger than 4 MB.",
+        },
+      }));
+      return;
+    }
+
+    setTiktokUploadingAccountId(accountId);
+    setTiktokUploadMessages((previous) => ({
+      ...previous,
+      [accountId]: { tone: "ok", text: "Uploading video to TikTok..." },
+    }));
+
+    try {
+      const form = new FormData();
+      form.append("accountId", accountId);
+      form.append("file", file, file.name);
+
+      const response = await fetch("/api/social/tiktok/upload", {
+        method: "POST",
+        credentials: "same-origin",
+        body: form,
+        cache: "no-store",
+      });
+
+      const result: unknown = await response.json().catch(() => null);
+
+      if (
+        !response.ok ||
+        !result ||
+        typeof result !== "object" ||
+        typeof (result as { message?: unknown }).message !== "string"
+      ) {
+        const message =
+          result &&
+          typeof result === "object" &&
+          typeof (result as { error?: unknown }).error === "string"
+            ? (result as { error: string }).error
+            : "TikTok video upload failed.";
+
+        throw new Error(message);
+      }
+
+      const message = (result as { message: string }).message;
+
+      setTiktokUploadMessages((previous) => ({
+        ...previous,
+        [accountId]: { tone: "ok", text: message },
+      }));
+
+      setTiktokFiles((previous) => ({
+        ...previous,
+        [accountId]: null,
+      }));
+
+      const input = document.getElementById(
+        `tiktok-video-${accountId}`
+      ) as HTMLInputElement | null;
+
+      if (input) input.value = "";
+    } catch (error) {
+      setTiktokUploadMessages((previous) => ({
+        ...previous,
+        [accountId]: {
+          tone: "error",
+          text:
+            error instanceof Error
+              ? error.message
+              : "TikTok video upload failed.",
+        },
+      }));
+    } finally {
+      setTiktokUploadingAccountId(null);
+    }
+  }
   return (
     <section className="rounded-xl border border-white/[0.06] bg-[#110f2e] p-4">
       <div className="flex items-center gap-3">
@@ -273,6 +379,80 @@ export default function SocialAccountsSettings() {
                       ? "Active connection"
                       : account.status}
                   </p>
+
+                  {platform.provider === "tiktok" &&
+                  account.status === "active" ? (
+                    <div className="mt-3 space-y-2">
+                      <label
+                        htmlFor={`tiktok-video-${account.id}`}
+                        className="block text-xs font-semibold text-white"
+                      >
+                        Upload a video draft
+                      </label>
+
+                      <input
+                        id={`tiktok-video-${account.id}`}
+                        type="file"
+                        accept="video/mp4,video/webm,video/quicktime"
+                        disabled={tiktokUploadingAccountId !== null}
+                        onChange={(event) => {
+                          const file = event.currentTarget.files?.[0] ?? null;
+
+                          setTiktokFiles((previous) => ({
+                            ...previous,
+                            [account.id]: file,
+                          }));
+
+                          setTiktokUploadMessages((previous) => {
+                            const next = { ...previous };
+                            delete next[account.id];
+                            return next;
+                          });
+                        }}
+                        className="block w-full text-xs text-[#c4bce4] file:mr-3 file:rounded-lg file:border-0 file:bg-white/10 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-white hover:file:bg-white/15 disabled:opacity-50"
+                      />
+
+                      <p className="text-[11px] text-[#a8a2c9]">
+                        MP4, WebM or MOV · Maximum 4 MB · Uploaded as a TikTok draft
+                      </p>
+
+                      <button
+                        type="button"
+                        onClick={() => void uploadTikTokDraft(account.id)}
+                        disabled={
+                          !tiktokFiles[account.id] ||
+                          tiktokUploadingAccountId !== null
+                        }
+                        className="flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-cyan-500 to-violet-600 px-4 text-xs font-semibold text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {tiktokUploadingAccountId === account.id ? (
+                          <>
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            Uploading...
+                          </>
+                        ) : (
+                          "Upload to TikTok Draft"
+                        )}
+                      </button>
+
+                      {tiktokUploadMessages[account.id] ? (
+                        <p
+                          role={
+                            tiktokUploadMessages[account.id].tone === "error"
+                              ? "alert"
+                              : "status"
+                          }
+                          className={`rounded-lg border px-3 py-2 text-xs ${
+                            tiktokUploadMessages[account.id].tone === "ok"
+                              ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-200"
+                              : "border-pink-400/30 bg-pink-400/10 text-pink-200"
+                          }`}
+                        >
+                          {tiktokUploadMessages[account.id].text}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               </div>
             ))}
