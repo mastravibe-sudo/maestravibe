@@ -73,7 +73,15 @@ async function readMetaJson(response: Response): Promise<JsonRecord> {
   const payload: unknown = await response.json().catch(() => null);
 
   if (!isRecord(payload) || !response.ok || payload.error) {
-    throw new Error("Meta API request failed.");
+    const metaErr = isRecord(payload) && isRecord(payload.error) ? payload.error : null;
+    const safeInfo = {
+      http_status: response.status,
+      type: metaErr && typeof metaErr.type === "string" ? metaErr.type : null,
+      code: metaErr && typeof metaErr.code === "number" ? metaErr.code : null,
+      subcode: metaErr && typeof metaErr.error_subcode === "number" ? metaErr.error_subcode : null,
+      message: metaErr && typeof metaErr.message === "string" ? metaErr.message.slice(0, 300) : null,
+    };
+    throw new Error("Meta API request failed: " + JSON.stringify(safeInfo));
   }
 
   return payload;
@@ -116,8 +124,10 @@ export async function GET(request: Request) {
   }
 
   let returnPath = "/settings";
+  let stage = "init";
 
   try {
+    stage = "oauth_state";
     const consumed = await consumeOAuthState({
       state,
       userId: user.id,
@@ -148,6 +158,7 @@ export async function GET(request: Request) {
       return settingsRedirect(request, "account-not-approved", returnPath);
     }
 
+    stage = "token_exchange";
     const version = getApiVersion();
 
     // Exchange the one-time authorization code on the server.
@@ -177,6 +188,7 @@ export async function GET(request: Request) {
       throw new Error("Meta did not return an access token.");
     }
 
+    stage = "business_id";
     // Identify the business that authorized this integration.
     const meUrl = new URL(
       `https://graph.facebook.com/${version}/me`
@@ -198,6 +210,7 @@ export async function GET(request: Request) {
       throw new Error("Meta did not return the client business ID.");
     }
 
+    stage = "account_discovery";
     // Discover every Instagram professional account shared by the business.
     let nextUrl: URL | null = new URL(
       `https://graph.facebook.com/${version}/me/assigned_instagram_accounts`
@@ -256,6 +269,7 @@ export async function GET(request: Request) {
       return settingsRedirect(request, "no-instagram-assets", returnPath);
     }
 
+    stage = "encrypt";
     const encryptedToken = encryptSocialToken(accessToken);
     const now = new Date().toISOString();
 
@@ -306,6 +320,7 @@ export async function GET(request: Request) {
       })
     );
 
+    stage = "db_upsert";
     const admin = createAdminClient();
 
     const { error: saveError } = await admin
@@ -315,11 +330,12 @@ export async function GET(request: Request) {
       });
 
     if (saveError) {
-      throw new Error("Could not securely save Instagram connection.");
+      throw new Error("Could not securely save Instagram connection: " + saveError.code + " " + String(saveError.message).slice(0, 300));
     }
 
     return settingsRedirect(request, "connected", returnPath);
-  } catch {
+  } catch (error) {
+    console.error("[instagram-callback] failed at stage:", stage, "-", error instanceof Error ? error.message : "unknown error");
     return settingsRedirect(request, "connection-failed", returnPath);
   }
 }
