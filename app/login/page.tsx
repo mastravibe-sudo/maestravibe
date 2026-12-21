@@ -5,6 +5,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Eye, EyeOff } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { SITE_URL } from "@/lib/site";
 
 const field = "w-full rounded-xl border border-white/10 bg-[#110f2e] px-4 py-3 text-[#f4f2ff] outline-none placeholder:text-[#817b9f] focus:border-violet-400";
 
@@ -124,7 +125,7 @@ export default function LoginPage() {
       return;
     }
     setBusy(true);
-    const { error } = await createClient().auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/login` });
+    const { error } = await createClient().auth.resetPasswordForEmail(email, { redirectTo: `${SITE_URL}/login` });
     setBusy(false);
     setMsg(error ? error.message : "If an account exists for this email, a password reset link is on its way.");
   };
