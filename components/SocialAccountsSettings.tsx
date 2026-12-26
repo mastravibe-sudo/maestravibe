@@ -81,8 +81,8 @@ const PLATFORMS: PlatformConfig[] = [
     icon: PlayCircle,
     iconClass: "text-red-300",
     tileClass: "bg-red-400/10 ring-red-300/20",
-    enabled: false,
-    emptyText: "YouTube connection is coming soon.",
+    enabled: true,
+    emptyText: "No YouTube channel connected yet.",
   },
 ];
 
